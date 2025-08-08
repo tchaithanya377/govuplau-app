@@ -55,16 +55,6 @@ export const useAuth = () => {
     }
   };
 
-  const signInWithGoogle = async () => {
-    try {
-      // Google sign-in is not available in web environment
-      // For now, show a message to use email login
-      throw new Error('Google sign-in is not available in this environment. Please use email login.');
-    } catch (error) {
-      throw error;
-    }
-  };
-
   const refreshUserProfile = async () => {
     if (user) {
       try {
@@ -85,7 +75,6 @@ export const useAuth = () => {
     loading,
     signUp,
     signIn,
-    signInWithGoogle,
     signOut,
     refreshUserProfile
   };

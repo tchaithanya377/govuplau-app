@@ -14,7 +14,7 @@ import {
 import { Calendar, Clock, MapPin, Truck, CircleCheck as CheckCircle, Circle as XCircle, Phone, RotateCcw, Package, CircleAlert as AlertCircle, ChevronRight, CreditCard as Edit, X, Timer } from 'lucide-react-native';
 import { StatusBar } from 'expo-status-bar';
 import { router } from 'expo-router';
-import { useAuth } from '@/hooks/useAuth';
+import { useAuth } from '@/contexts/AuthContext';
 import { ordersService, Order } from '@/services/ordersService';
 import { useApp } from '@/contexts/AppContext';
 

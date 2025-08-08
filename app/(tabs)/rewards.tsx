@@ -28,7 +28,7 @@ import {
   Target,
 } from 'lucide-react-native';
 import { StatusBar } from 'expo-status-bar';
-import { useAuth } from '@/hooks/useAuth';
+import { useAuth } from '@/contexts/AuthContext';
 import { rewardsService } from '@/services/rewardsService';
 import { PointsRules } from '@/services/pointsRulesService';
 import { useApp } from '@/contexts/AppContext';
@@ -350,7 +350,7 @@ export default function RewardsScreen() {
                     <Star size={24} color={colors.accent} fill={colors.accent} />
                     <View style={dynamicStyles.balanceInfo}>
                       <Text style={dynamicStyles.balanceTitle}>{t('points')}</Text>
-                      <Text style={dynamicStyles.balanceAmount}>{userProfile.points?.toLocaleString() || '0'}</Text>
+                      <Text style={dynamicStyles.balanceAmount}>{userProfile.points ? userProfile.points.toLocaleString() : '0'}</Text>
                     </View>
                   </View>
                 </View>
@@ -360,7 +360,7 @@ export default function RewardsScreen() {
                     <Wallet size={24} color={colors.secondary} />
                     <View style={dynamicStyles.balanceInfo}>
                       <Text style={dynamicStyles.balanceTitle}>{t('wallet')}</Text>
-                      <Text style={dynamicStyles.walletAmount}>₹{userProfile.walletBalance?.toFixed(2) || '0.00'}</Text>
+                      <Text style={dynamicStyles.walletAmount}>₹{userProfile.walletBalance ? userProfile.walletBalance.toFixed(2) : '0.00'}</Text>
                     </View>
                   </View>
                 </View>
@@ -391,12 +391,12 @@ export default function RewardsScreen() {
                 </View>
                 <View style={dynamicStyles.statCard}>
                   <Users size={24} color={colors.secondary} />
-                  <Text style={dynamicStyles.statValue}>{userProfile.totalReferrals || 0}</Text>
+                  <Text style={dynamicStyles.statValue}>{userProfile.totalReferrals ? userProfile.totalReferrals : 0}</Text>
                   <Text style={dynamicStyles.statLabel}>{t('referrals')}</Text>
                 </View>
                 <View style={dynamicStyles.statCard}>
                   <Gift size={24} color={colors.primary} />
-                  <Text style={dynamicStyles.statValue}>{Math.floor((userProfile.points || 0) / (pointsRules?.redemptionRate || 10))}</Text>
+                  <Text style={dynamicStyles.statValue}>{Math.floor((userProfile.points ? userProfile.points : 0) / (pointsRules?.redemptionRate ? pointsRules.redemptionRate : 10))}</Text>
                   <Text style={dynamicStyles.statLabel}>₹ {t('available')}</Text>
                 </View>
               </View>
@@ -414,7 +414,7 @@ export default function RewardsScreen() {
                 </View>
                 <View style={dynamicStyles.earningItem}>
                   <Text style={dynamicStyles.earningTitle}>{t('pointsToMoney')}</Text>
-                  <Text style={dynamicStyles.earningPoints}>{pointsRules?.redemptionRate || 10} pts = ₹1</Text>
+                  <Text style={dynamicStyles.earningPoints}>{pointsRules?.redemptionRate ? pointsRules.redemptionRate : 10} pts = ₹1</Text>
                 </View>
               </View>
             </View>
@@ -428,7 +428,7 @@ export default function RewardsScreen() {
                   <Wallet size={32} color={colors.secondary} />
                   <View style={dynamicStyles.walletBalanceInfo}>
                     <Text style={dynamicStyles.walletBalanceTitle}>{t('walletBalance')}</Text>
-                    <Text style={dynamicStyles.walletBalanceAmount}>₹{userProfile.walletBalance?.toFixed(2) || '0.00'}</Text>
+                    <Text style={dynamicStyles.walletBalanceAmount}>₹{userProfile.walletBalance ? userProfile.walletBalance.toFixed(2) : '0.00'}</Text>
                   </View>
                 </View>
               </View>
@@ -437,20 +437,20 @@ export default function RewardsScreen() {
               <View style={dynamicStyles.conversionCard}>
                 <Text style={dynamicStyles.sectionTitle}>{t('convertPointsToMoney')}</Text>
                 <Text style={dynamicStyles.conversionRate}>
-                  {t('currentRate')}: {pointsRules?.redemptionRate || 10} points = ₹1
+                  {t('currentRate')}: {pointsRules?.redemptionRate ? pointsRules.redemptionRate : 10} points = ₹1
                 </Text>
                 
                 <View style={dynamicStyles.conversionInput}>
                   <TextInput
                     style={dynamicStyles.input}
-                    placeholder={`Min ${pointsRules?.minRedemption || 100} points`}
+                    placeholder={`Min ${pointsRules?.minRedemption ? pointsRules.minRedemption : 100} points`}
                     value={convertAmount}
                     onChangeText={setConvertAmount}
                     keyboardType="numeric"
                     placeholderTextColor={colors.placeholder}
                   />
                   <Text style={dynamicStyles.conversionPreview}>
-                    = ₹{convertAmount ? (parseInt(convertAmount) / (pointsRules?.redemptionRate || 10)).toFixed(2) : '0.00'}
+                    = ₹{convertAmount ? (parseInt(convertAmount) / (pointsRules?.redemptionRate ? pointsRules.redemptionRate : 10)).toFixed(2) : '0.00'}
                   </Text>
                 </View>
                 
@@ -531,7 +531,7 @@ export default function RewardsScreen() {
             <View style={dynamicStyles.redeemContainer}>
               <Text style={dynamicStyles.sectionTitle}>{t('redeemYourPoints')}</Text>
               <Text style={dynamicStyles.sectionSubtitle}>
-                You have {userProfile.points?.toLocaleString() || '0'} points {t('available')}
+                You have {userProfile.points ? userProfile.points.toLocaleString() : '0'} points {t('available')}
               </Text>
 
               {redemptionOptions.map((item) => (
@@ -570,7 +570,7 @@ export default function RewardsScreen() {
               <View style={dynamicStyles.referralCodeCard}>
                 <Text style={dynamicStyles.referralTitle}>{t('yourReferralCode')}</Text>
                 <View style={dynamicStyles.referralCodeContainer}>
-                  <Text style={dynamicStyles.referralCodeText}>{userProfile.referralCode || 'GOVUP123'}</Text>
+                  <Text style={dynamicStyles.referralCodeText}>{userProfile.referralCode ? userProfile.referralCode : 'GOVUP123'}</Text>
                   <TouchableOpacity style={dynamicStyles.copyButton} onPress={copyReferralCode}>
                     <Copy size={16} color={colors.primary} />
                   </TouchableOpacity>
@@ -587,11 +587,11 @@ export default function RewardsScreen() {
               {/* Referral Stats */}
               <View style={dynamicStyles.referralStats}>
                 <View style={dynamicStyles.referralStatItem}>
-                  <Text style={dynamicStyles.referralStatValue}>{userProfile.totalReferrals || 0}</Text>
+                  <Text style={dynamicStyles.referralStatValue}>{userProfile.totalReferrals ? userProfile.totalReferrals : 0}</Text>
                   <Text style={dynamicStyles.referralStatLabel}>{t('friendsInvited')}</Text>
                 </View>
                 <View style={dynamicStyles.referralStatItem}>
-                  <Text style={dynamicStyles.referralStatValue}>{(userProfile.totalReferrals || 0) * 500}</Text>
+                  <Text style={dynamicStyles.referralStatValue}>{(userProfile.totalReferrals ? userProfile.totalReferrals : 0) * 500}</Text>
                   <Text style={dynamicStyles.referralStatLabel}>Points Earned</Text>
                 </View>
               </View>

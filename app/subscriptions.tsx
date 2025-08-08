@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -8,93 +8,96 @@ import {
   SafeAreaView,
   Image,
   Switch,
+  Alert,
+  ActivityIndicator,
 } from 'react-native';
 import { router } from 'expo-router';
 import { ArrowLeft, Calendar, Clock, Pause, Play, CreditCard as Edit, Plus, Trash2, CircleAlert as AlertCircle } from 'lucide-react-native';
+import { StatusBar } from 'expo-status-bar';
+import { subscriptionService, Subscription } from '@/services/subscriptionService';
+import { useAuth } from '@/contexts/AuthContext';
 
 export default function SubscriptionsScreen() {
-  const [subscriptions, setSubscriptions] = useState([
-    {
-      id: 1,
-      product: {
-        name: 'Fresh Cow Milk',
-        image: 'https://images.pexels.com/photos/236010/pexels-photo-236010.jpeg?auto=compress&cs=tinysrgb&w=400',
-      },
-      frequency: 'daily',
-      volume: '1L',
-      quantity: 2,
-      nextDelivery: '2025-01-10',
-      time: '6:00 AM',
-      status: 'active',
-      price: 50,
-      startDate: '2025-01-01',
-      endDate: '2025-07-01', // 6-month plan
-      deliveriesCompleted: 9,
-      totalDeliveries: 180,
-      selectedDays: [],
-      monthlyDate: null,
-    },
-    {
-      id: 2,
-      product: {
-        name: 'A2 Cow Milk',
-        image: 'https://images.pexels.com/photos/1378866/pexels-photo-1378866.jpeg?auto=compress&cs=tinysrgb&w=400',
-      },
-      frequency: 'weekly',
-      volume: '500ml',
-      quantity: 1,
-      nextDelivery: '2025-01-13',
-      time: '6:00 AM',
-      status: 'active',
-      price: 35,
-      startDate: '2025-01-01',
-      endDate: null, // ongoing
-      deliveriesCompleted: 2,
-      totalDeliveries: null,
-      selectedDays: ['Monday', 'Wednesday', 'Friday'],
-      monthlyDate: null,
-    },
-    {
-      id: 3,
-      product: {
-        name: 'Organic Cow Milk',
-        image: 'https://images.pexels.com/photos/1435333/pexels-photo-1435333.jpeg?auto=compress&cs=tinysrgb&w=400',
-      },
-      frequency: 'monthly',
-      volume: '2L',
-      quantity: 1,
-      nextDelivery: '2025-02-01',
-      time: '6:00 AM',
-      status: 'paused',
-      price: 60,
-      startDate: '2025-01-01',
-      endDate: null,
-      deliveriesCompleted: 1,
-      totalDeliveries: null,
-      selectedDays: [],
-      monthlyDate: 1,
-    },
-  ]);
+  const { user } = useAuth();
+  const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
+  const [loading, setLoading] = useState(true);
 
-  const toggleSubscriptionStatus = (id: number) => {
-    setSubscriptions(prev => prev.map(sub => 
-      sub.id === id 
-        ? { ...sub, status: sub.status === 'active' ? 'paused' : 'active' }
-        : sub
-    ));
+  useEffect(() => {
+    loadSubscriptions();
+  }, [user]);
+
+  const loadSubscriptions = async () => {
+    if (!user) return;
+    
+    try {
+      setLoading(true);
+      let userSubscriptions: Subscription[] = [];
+      
+      try {
+        userSubscriptions = await subscriptionService.getUserSubscriptions(user.uid);
+      } catch (error) {
+        console.log('Trying fallback method for subscriptions...');
+        try {
+          userSubscriptions = await subscriptionService.getUserSubscriptionsSimple(user.uid);
+        } catch (fallbackError) {
+          console.error('Both subscription methods failed:', fallbackError);
+          userSubscriptions = [];
+        }
+      }
+      
+      setSubscriptions(userSubscriptions);
+    } catch (error) {
+      console.error('Error loading subscriptions:', error);
+      Alert.alert('Error', 'Failed to load subscriptions. Please try again.');
+    } finally {
+      setLoading(false);
+    }
   };
 
-  const cancelSubscription = (id: number) => {
-    setSubscriptions(prev => prev.filter(sub => sub.id !== id));
+  const toggleSubscriptionStatus = async (subscriptionId: string) => {
+    try {
+      await subscriptionService.toggleSubscriptionStatus(subscriptionId);
+      await loadSubscriptions(); // Refresh the list
+    } catch (error) {
+      console.error('Error toggling subscription status:', error);
+      Alert.alert('Error', 'Failed to update subscription status');
+    }
   };
 
-  const getFrequencyText = (subscription: any) => {
+  const cancelSubscription = async (subscriptionId: string) => {
+    Alert.alert(
+      'Cancel Subscription',
+      'Are you sure you want to cancel this subscription?',
+      [
+        { text: 'No', style: 'cancel' },
+        {
+          text: 'Yes',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await subscriptionService.deleteSubscription(subscriptionId);
+              await loadSubscriptions(); // Refresh the list
+              Alert.alert('Success', 'Subscription cancelled successfully');
+            } catch (error) {
+              console.error('Error cancelling subscription:', error);
+              Alert.alert('Error', 'Failed to cancel subscription');
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const getFrequencyText = (subscription: Subscription) => {
     if (subscription.frequency === 'daily') return 'Daily';
     if (subscription.frequency === 'weekly') {
-      return `Weekly (${subscription.selectedDays.join(', ')})`;
+      return `Weekly (${subscription.selectedDays?.join(', ') || 'All days'})`;
     }
     if (subscription.frequency === 'monthly') {
-      return `Monthly (${subscription.monthlyDate}${getOrdinalSuffix(subscription.monthlyDate)})`;
+      return `Monthly (${subscription.monthlyDate}${getOrdinalSuffix(subscription.monthlyDate || 1)})`;
+    }
+    if (subscription.frequency === '6-month') {
+      return '6-Month Plan (Daily)';
     }
     return subscription.frequency;
   };
@@ -108,7 +111,7 @@ export default function SubscriptionsScreen() {
     return 'th';
   };
 
-  const getProgressPercentage = (subscription: any) => {
+  const getProgressPercentage = (subscription: Subscription) => {
     if (!subscription.totalDeliveries) return 0;
     return (subscription.deliveriesCompleted / subscription.totalDeliveries) * 100;
   };
@@ -121,162 +124,195 @@ export default function SubscriptionsScreen() {
     return diffDays;
   };
 
+  const formatDate = (dateString: string) => {
+    const date = new Date(dateString);
+    return date.toLocaleDateString('en-US', { 
+      year: 'numeric', 
+      month: 'short', 
+      day: 'numeric' 
+    });
+  };
+
+  if (loading) {
+    return (
+      <View style={styles.container}>
+        <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" translucent={false} />
+        <SafeAreaView style={styles.safeArea}>
+          <View style={styles.header}>
+            <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
+              <ArrowLeft size={24} color="#111827" />
+            </TouchableOpacity>
+            <Text style={styles.headerTitle}>My Subscriptions</Text>
+            <View style={styles.placeholder} />
+          </View>
+          <View style={styles.loadingContainer}>
+            <ActivityIndicator size="large" color="#2563EB" />
+            <Text style={styles.loadingText}>Loading subscriptions...</Text>
+          </View>
+        </SafeAreaView>
+      </View>
+    );
+  }
+
   return (
     <View style={styles.container}>
       <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" translucent={false} />
       <SafeAreaView style={styles.safeArea}>
-      <View style={styles.header}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
-          <ArrowLeft size={24} color="#111827" />
-        </TouchableOpacity>
-        <Text style={styles.headerTitle}>My Subscriptions</Text>
-        <TouchableOpacity style={styles.addButton}>
-          <Plus size={24} color="#2563EB" />
-        </TouchableOpacity>
-      </View>
+        <View style={styles.header}>
+          <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
+            <ArrowLeft size={24} color="#111827" />
+          </TouchableOpacity>
+          <Text style={styles.headerTitle}>My Subscriptions</Text>
+          <TouchableOpacity style={styles.addButton} onPress={() => router.push('/(tabs)/catalog')}>
+            <Plus size={24} color="#2563EB" />
+          </TouchableOpacity>
+        </View>
 
-      <ScrollView showsVerticalScrollIndicator={false}>
-        {subscriptions.length === 0 ? (
-          <View style={styles.emptyState}>
-            <Calendar size={64} color="#D1D5DB" />
-            <Text style={styles.emptyTitle}>No Active Subscriptions</Text>
-            <Text style={styles.emptyDescription}>
-              Start a subscription to get regular milk deliveries
-            </Text>
-            <TouchableOpacity style={styles.browseButton}>
-              <Text style={styles.browseButtonText}>Browse Products</Text>
-            </TouchableOpacity>
-          </View>
-        ) : (
-          <View style={styles.subscriptionsList}>
-            {subscriptions.map((subscription) => (
-              <View key={subscription.id} style={styles.subscriptionCard}>
-                <View style={styles.subscriptionHeader}>
-                  <Image source={{ uri: subscription.product.image }} style={styles.productImage} />
-                  <View style={styles.subscriptionInfo}>
-                    <Text style={styles.productName}>{subscription.product.name}</Text>
-                    <Text style={styles.subscriptionDetails}>
-                      {subscription.volume} × {subscription.quantity} • {getFrequencyText(subscription)}
-                    </Text>
-                    <Text style={styles.subscriptionPrice}>₹{subscription.price} per delivery</Text>
-                  </View>
-                  <View style={[
-                    styles.statusBadge,
-                    subscription.status === 'active' ? styles.activeBadge : styles.pausedBadge
-                  ]}>
-                    <Text style={[
-                      styles.statusText,
-                      subscription.status === 'active' ? styles.activeText : styles.pausedText
-                    ]}>
-                      {subscription.status === 'active' ? 'Active' : 'Paused'}
-                    </Text>
-                  </View>
-                </View>
-
-                {/* Next Delivery */}
-                <View style={styles.nextDeliveryContainer}>
-                  <Calendar size={16} color="#2563EB" />
-                  <Text style={styles.nextDeliveryText}>
-                    Next delivery: {subscription.nextDelivery} at {subscription.time}
-                  </Text>
-                </View>
-
-                {/* Progress (for 6-month plans) */}
-                {subscription.totalDeliveries && (
-                  <View style={styles.progressContainer}>
-                    <View style={styles.progressHeader}>
-                      <Text style={styles.progressText}>
-                        {subscription.deliveriesCompleted} of {subscription.totalDeliveries} deliveries
+        <ScrollView showsVerticalScrollIndicator={false}>
+          {subscriptions.length === 0 ? (
+            <View style={styles.emptyState}>
+              <Calendar size={64} color="#D1D5DB" />
+              <Text style={styles.emptyTitle}>No Active Subscriptions</Text>
+              <Text style={styles.emptyDescription}>
+                Start a subscription to get regular milk deliveries
+              </Text>
+              <TouchableOpacity 
+                style={styles.browseButton}
+                onPress={() => router.push('/(tabs)/catalog')}
+              >
+                <Text style={styles.browseButtonText}>Browse Products</Text>
+              </TouchableOpacity>
+            </View>
+          ) : (
+            <View style={styles.subscriptionsList}>
+              {subscriptions.map((subscription) => (
+                <View key={subscription.id} style={styles.subscriptionCard}>
+                  <View style={styles.subscriptionHeader}>
+                    <Image source={{ uri: subscription.productImage }} style={styles.productImage} />
+                    <View style={styles.subscriptionInfo}>
+                      <Text style={styles.productName}>{subscription.productName}</Text>
+                      <Text style={styles.subscriptionDetails}>
+                        {subscription.volume} × {subscription.quantity} • {getFrequencyText(subscription)}
                       </Text>
-                      <Text style={styles.progressPercentage}>
-                        {Math.round(getProgressPercentage(subscription))}%
+                      <Text style={styles.subscriptionPrice}>₹{subscription.price} per delivery</Text>
+                    </View>
+                    <View style={[
+                      styles.statusBadge,
+                      subscription.status === 'active' ? styles.activeBadge : styles.pausedBadge
+                    ]}>
+                      <Text style={[
+                        styles.statusText,
+                        subscription.status === 'active' ? styles.activeText : styles.pausedText
+                      ]}>
+                        {subscription.status === 'active' ? 'Active' : 'Paused'}
                       </Text>
                     </View>
-                    <View style={styles.progressBar}>
-                      <View
-                        style={[
-                          styles.progressFill,
-                          { width: `${getProgressPercentage(subscription)}%` }
-                        ]}
-                      />
-                    </View>
-                    {subscription.endDate && (
-                      <Text style={styles.renewalText}>
-                        {getDaysUntilRenewal(subscription.endDate)} days until renewal
-                      </Text>
-                    )}
                   </View>
-                )}
 
-                {/* Action Buttons */}
-                <View style={styles.actionButtons}>
-                  <TouchableOpacity
-                    style={[
-                      styles.actionButton,
-                      subscription.status === 'active' ? styles.pauseButton : styles.resumeButton
-                    ]}
-                    onPress={() => toggleSubscriptionStatus(subscription.id)}
-                  >
-                    {subscription.status === 'active' ? (
-                      <Pause size={16} color="#F59E0B" />
-                    ) : (
-                      <Play size={16} color="#059669" />
-                    )}
-                    <Text style={[
-                      styles.actionButtonText,
-                      subscription.status === 'active' ? styles.pauseButtonText : styles.resumeButtonText
-                    ]}>
-                      {subscription.status === 'active' ? 'Pause' : 'Resume'}
+                  {/* Next Delivery */}
+                  <View style={styles.nextDeliveryContainer}>
+                    <Calendar size={16} color="#2563EB" />
+                    <Text style={styles.nextDeliveryText}>
+                      Next delivery: {formatDate(subscription.nextDelivery)} at {subscription.deliveryTime}
                     </Text>
-                  </TouchableOpacity>
+                  </View>
 
-                  <TouchableOpacity style={styles.actionButton}>
-                    <Edit size={16} color="#2563EB" />
-                    <Text style={styles.actionButtonText}>Edit</Text>
-                  </TouchableOpacity>
+                  {/* Progress (for 6-month plans) */}
+                  {subscription.totalDeliveries && (
+                    <View style={styles.progressContainer}>
+                      <View style={styles.progressHeader}>
+                        <Text style={styles.progressText}>
+                          {subscription.deliveriesCompleted} of {subscription.totalDeliveries} deliveries
+                        </Text>
+                        <Text style={styles.progressPercentage}>
+                          {Math.round(getProgressPercentage(subscription))}%
+                        </Text>
+                      </View>
+                      <View style={styles.progressBar}>
+                        <View
+                          style={[
+                            styles.progressFill,
+                            { width: `${getProgressPercentage(subscription)}%` }
+                          ]}
+                        />
+                      </View>
+                      {subscription.endDate && (
+                        <Text style={styles.renewalText}>
+                          {getDaysUntilRenewal(subscription.endDate)} days until renewal
+                        </Text>
+                      )}
+                    </View>
+                  )}
 
-                  <TouchableOpacity
-                    style={[styles.actionButton, styles.cancelButton]}
-                    onPress={() => cancelSubscription(subscription.id)}
-                  >
-                    <Trash2 size={16} color="#EF4444" />
-                    <Text style={[styles.actionButtonText, styles.cancelButtonText]}>Cancel</Text>
-                  </TouchableOpacity>
+                  {/* Action Buttons */}
+                  <View style={styles.actionButtons}>
+                    <TouchableOpacity
+                      style={[
+                        styles.actionButton,
+                        subscription.status === 'active' ? styles.pauseButton : styles.resumeButton
+                      ]}
+                      onPress={() => toggleSubscriptionStatus(subscription.id!)}
+                    >
+                      {subscription.status === 'active' ? (
+                        <Pause size={16} color="#F59E0B" />
+                      ) : (
+                        <Play size={16} color="#059669" />
+                      )}
+                      <Text style={[
+                        styles.actionButtonText,
+                        subscription.status === 'active' ? styles.pauseButtonText : styles.resumeButtonText
+                      ]}>
+                        {subscription.status === 'active' ? 'Pause' : 'Resume'}
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity style={styles.actionButton}>
+                      <Edit size={16} color="#2563EB" />
+                      <Text style={styles.actionButtonText}>Edit</Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[styles.actionButton, styles.cancelButton]}
+                      onPress={() => cancelSubscription(subscription.id!)}
+                    >
+                      <Trash2 size={16} color="#EF4444" />
+                      <Text style={[styles.actionButtonText, styles.cancelButtonText]}>Cancel</Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {/* Quick Actions */}
+                  <View style={styles.quickActions}>
+                    <TouchableOpacity style={styles.quickActionButton}>
+                      <Text style={styles.quickActionText}>Skip Next Delivery</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={styles.quickActionButton}>
+                      <Text style={styles.quickActionText}>Add One-Off Order</Text>
+                    </TouchableOpacity>
+                  </View>
                 </View>
+              ))}
+            </View>
+          )}
 
-                {/* Quick Actions */}
-                <View style={styles.quickActions}>
-                  <TouchableOpacity style={styles.quickActionButton}>
-                    <Text style={styles.quickActionText}>Skip Next Delivery</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity style={styles.quickActionButton}>
-                    <Text style={styles.quickActionText}>Add One-Off Order</Text>
-                  </TouchableOpacity>
-                </View>
+          {/* Subscription Tips */}
+          <View style={styles.tipsContainer}>
+            <View style={styles.tipCard}>
+              <AlertCircle size={20} color="#2563EB" />
+              <View style={styles.tipContent}>
+                <Text style={styles.tipTitle}>Subscription Tips</Text>
+                <Text style={styles.tipText}>
+                  • You can skip, pause, or modify deliveries up to 8 PM the day before
+                </Text>
+                <Text style={styles.tipText}>
+                  • 6-month plans offer the best savings with 15% discount
+                </Text>
+                <Text style={styles.tipText}>
+                  • Get notified 24 hours before each delivery
+                </Text>
               </View>
-            ))}
-          </View>
-        )}
-
-        {/* Subscription Tips */}
-        <View style={styles.tipsContainer}>
-          <View style={styles.tipCard}>
-            <AlertCircle size={20} color="#2563EB" />
-            <View style={styles.tipContent}>
-              <Text style={styles.tipTitle}>Subscription Tips</Text>
-              <Text style={styles.tipText}>
-                • You can skip, pause, or modify deliveries up to 8 PM the day before
-              </Text>
-              <Text style={styles.tipText}>
-                • 6-month plans offer the best savings with 15% discount
-              </Text>
-              <Text style={styles.tipText}>
-                • Get notified 24 hours before each delivery
-              </Text>
             </View>
           </View>
-        </View>
-      </ScrollView>
+        </ScrollView>
       </SafeAreaView>
     </View>
   );
@@ -311,6 +347,19 @@ const styles = StyleSheet.create({
   },
   addButton: {
     padding: 8,
+  },
+  placeholder: {
+    width: 40,
+  },
+  loadingContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  loadingText: {
+    marginTop: 16,
+    fontSize: 16,
+    color: '#6B7280',
   },
   emptyState: {
     alignItems: 'center',

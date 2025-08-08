@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
@@ -11,31 +11,86 @@ import {
   Alert,
   RefreshControl,
   ActivityIndicator,
+  Linking,
+  Share,
 } from 'react-native';
-import { User, MapPin, CreditCard, Bell, Shield, CircleHelp as HelpCircle, MessageCircle, Settings, LogOut, ChevronRight, CreditCard as Edit, Plus, Globe, Moon, Star, Gift, Package } from 'lucide-react-native';
+import { User, MapPin, CreditCard, Bell, Shield, CircleHelp as HelpCircle, MessageCircle, Settings, LogOut, ChevronRight, CreditCard as Edit, Plus, Globe, Moon, Star, Gift, Package, Copy, Share2, Phone, Mail, Calendar, Award, Wallet, Users, TrendingUp } from 'lucide-react-native';
 import { StatusBar } from 'expo-status-bar';
-import { useAuth } from '@/hooks/useAuth';
+import { useAuth } from '@/contexts/AuthContext';
 import { router } from 'expo-router';
 import { useApp } from '@/contexts/AppContext';
+import { ordersService, Order } from '@/services/ordersService';
+import { authService } from '@/services/authService';
+import * as Clipboard from 'expo-clipboard';
 
 export default function ProfileScreen() {
   const { user, userProfile, signOut, refreshUserProfile } = useAuth();
   const { t, colors, isDarkMode, language, setLanguage, setIsDarkMode } = useApp();
-  const dynamicStyles = createStyles(colors, isDarkMode);
+  const dynamicStyles = useMemo(() => createStyles(colors, isDarkMode), [colors, isDarkMode]);
+  
+  // State management
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [userOrders, setUserOrders] = useState<Order[]>([]);
+  const [orderStats, setOrderStats] = useState({
+    totalOrders: 0,
+    totalSpent: 0,
+    averageOrderValue: 0,
+    lastOrderDate: null as string | null,
+  });
+  const [copiedReferral, setCopiedReferral] = useState(false);
 
   useEffect(() => {
     if (user && !userProfile) {
       refreshUserProfile();
     }
-  }, [user]);
+  }, [user, userProfile]);
+
+  useEffect(() => {
+    if (user) {
+      loadUserData();
+    }
+  }, [loadUserData]);
+
+  useEffect(() => {
+    if (userProfile?.preferences?.notifications) {
+      setNotificationsEnabled(userProfile.preferences.notifications.orderUpdates);
+    }
+  }, [userProfile?.preferences?.notifications?.orderUpdates]);
+
+  const loadUserData = useCallback(async () => {
+    if (!user) return;
+    
+    try {
+      // Load user orders
+      const orders = await ordersService.getUserOrders(user.uid);
+      setUserOrders(orders);
+      
+      // Calculate order statistics
+      const totalOrders = orders.length;
+      const totalSpent = orders.reduce((sum, order) => sum + order.total, 0);
+      const averageOrderValue = totalOrders > 0 ? totalSpent / totalOrders : 0;
+      const lastOrderDate = orders.length > 0 ? orders[0].deliveryDate : null;
+      
+      setOrderStats({
+        totalOrders,
+        totalSpent,
+        averageOrderValue,
+        lastOrderDate,
+      });
+    } catch (error) {
+      console.error('Error loading user data:', error);
+    }
+  }, [user?.uid]);
 
   const onRefresh = async () => {
     setRefreshing(true);
     try {
-      await refreshUserProfile();
+      await Promise.all([
+        refreshUserProfile(),
+        loadUserData(),
+      ]);
     } catch (error) {
       console.error('Error refreshing profile:', error);
     } finally {
@@ -84,8 +139,21 @@ export default function ProfileScreen() {
     Alert.alert('Support', 'Connecting to customer support...');
   };
 
-  const handleWhatsAppSupport = () => {
-    Alert.alert(t('whatsappSupport'), 'Opening WhatsApp support...');
+  const handleWhatsAppSupport = async () => {
+    try {
+      const phoneNumber = '+919876543210'; // Replace with actual support number
+      const message = `Hi, I need help with my Govupalu account. User ID: ${user?.uid}`;
+      const url = `whatsapp://send?phone=${phoneNumber}&text=${encodeURIComponent(message)}`;
+      
+      const canOpen = await Linking.canOpenURL(url);
+      if (canOpen) {
+        await Linking.openURL(url);
+      } else {
+        Alert.alert('WhatsApp not installed', 'Please install WhatsApp to contact support.');
+      }
+    } catch (error) {
+      Alert.alert('Error', 'Could not open WhatsApp. Please try again.');
+    }
   };
 
   const handlePrivacySecurity = () => {
@@ -116,6 +184,86 @@ export default function ProfileScreen() {
     );
   };
 
+  const handleNotificationToggle = async (value: boolean) => {
+    try {
+      setNotificationsEnabled(value);
+      if (user) {
+        await authService.updateUserProfile(user.uid, {
+          preferences: {
+            ...userProfile?.preferences,
+            notifications: {
+              ...userProfile?.preferences?.notifications,
+              orderUpdates: value,
+              promotions: value,
+              reminders: value,
+            }
+          }
+        });
+        await refreshUserProfile();
+      }
+    } catch (error) {
+      console.error('Error updating notifications:', error);
+      setNotificationsEnabled(!value); // Revert on error
+    }
+  };
+
+  const handleCopyReferralCode = async () => {
+    if (userProfile?.referralCode) {
+      try {
+        await Clipboard.setStringAsync(userProfile.referralCode);
+        setCopiedReferral(true);
+        setTimeout(() => setCopiedReferral(false), 2000);
+        Alert.alert('Copied!', 'Referral code copied to clipboard.');
+      } catch (error) {
+        Alert.alert('Error', 'Could not copy referral code.');
+      }
+    }
+  };
+
+  const handleShareReferralCode = async () => {
+    if (userProfile?.referralCode) {
+      try {
+        const message = `Join Govupalu and get 200 bonus points! Use my referral code: ${userProfile.referralCode}`;
+        await Share.share({
+          message,
+          title: 'Join Govupalu',
+        });
+      } catch (error) {
+        Alert.alert('Error', 'Could not share referral code.');
+      }
+    }
+  };
+
+  const handleViewOrders = () => {
+    router.push('/(tabs)/orders');
+  };
+
+  const handleViewRewards = () => {
+    router.push('/(tabs)/rewards');
+  };
+
+  const handleContactSupport = async () => {
+    try {
+      const phoneNumber = '+919876543210';
+      await Linking.openURL(`tel:${phoneNumber}`);
+    } catch (error) {
+      Alert.alert('Error', 'Could not open phone dialer.');
+    }
+  };
+
+  const handleEmailSupport = async () => {
+    try {
+      const email = 'support@govupalu.com';
+      const subject = 'Support Request';
+      const body = `Hi, I need help with my Govupalu account.\n\nUser ID: ${user?.uid}\nEmail: ${user?.email}`;
+      await Linking.openURL(`mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`);
+    } catch (error) {
+      Alert.alert('Error', 'Could not open email app.');
+    }
+  };
+
+
+
   const getTierColor = (tier: string) => {
     switch (tier) {
       case 'Gold': return '#FFD700';
@@ -134,6 +282,17 @@ export default function ProfileScreen() {
 
   const getLanguageDisplayName = () => {
     return language === 'en' ? 'English' : 'తెలుగు (Telugu)';
+  };
+
+  const getMemberSinceDate = () => {
+    if (userProfile?.createdAt) {
+      const date = new Date(userProfile.createdAt);
+      return date.toLocaleDateString('en-US', { 
+        year: 'numeric', 
+        month: 'long' 
+      });
+    }
+    return 'N/A';
   };
 
   if (!user || !userProfile) {
@@ -164,7 +323,7 @@ export default function ProfileScreen() {
             <View style={dynamicStyles.avatarContainer}>
               <Image 
                 source={{ 
-                  uri: user.photoURL || 'https://images.pexels.com/photos/2379004/pexels-photo-2379004.jpeg?auto=compress&cs=tinysrgb&w=400' 
+                  uri: userProfile.avatar || user.photoURL || 'https://images.pexels.com/photos/2379004/pexels-photo-2379004.jpeg?auto=compress&cs=tinysrgb&w=400' 
                 }} 
                 style={dynamicStyles.avatar} 
               />
@@ -192,22 +351,46 @@ export default function ProfileScreen() {
 
           {/* Quick Stats */}
           <View style={dynamicStyles.statsContainer}>
-            <View style={dynamicStyles.statItem}>
+            <TouchableOpacity style={dynamicStyles.statItem} onPress={handleViewOrders}>
               <Package size={24} color={colors.primary} />
-              <Text style={dynamicStyles.statValue}>12</Text>
+              <Text style={dynamicStyles.statValue}>{orderStats.totalOrders}</Text>
               <Text style={dynamicStyles.statLabel}>{t('myOrders')}</Text>
-            </View>
+            </TouchableOpacity>
             <View style={dynamicStyles.statDivider} />
-            <View style={dynamicStyles.statItem}>
+            <TouchableOpacity style={dynamicStyles.statItem} onPress={handleViewRewards}>
               <Star size={24} color={colors.accent} />
               <Text style={dynamicStyles.statValue}>{userProfile.points?.toLocaleString() || '0'}</Text>
               <Text style={dynamicStyles.statLabel}>{t('points')}</Text>
-            </View>
+            </TouchableOpacity>
             <View style={dynamicStyles.statDivider} />
             <View style={dynamicStyles.statItem}>
-              <Gift size={24} color={colors.secondary} />
+              <Wallet size={24} color={colors.secondary} />
               <Text style={dynamicStyles.statValue}>₹{userProfile.walletBalance?.toFixed(0) || '0'}</Text>
               <Text style={dynamicStyles.statLabel}>{t('wallet')}</Text>
+            </View>
+          </View>
+
+          {/* Order Statistics */}
+          <View style={dynamicStyles.section}>
+            <Text style={dynamicStyles.sectionTitle}>Order Statistics</Text>
+            <View style={dynamicStyles.statsGrid}>
+              <View style={dynamicStyles.statCard}>
+                <TrendingUp size={20} color={colors.primary} />
+                <Text style={dynamicStyles.statCardValue}>₹{orderStats.totalSpent.toFixed(0)}</Text>
+                <Text style={dynamicStyles.statCardLabel}>Total Spent</Text>
+              </View>
+              <View style={dynamicStyles.statCard}>
+                <Award size={20} color={colors.accent} />
+                <Text style={dynamicStyles.statCardValue}>₹{orderStats.averageOrderValue.toFixed(0)}</Text>
+                <Text style={dynamicStyles.statCardLabel}>Avg. Order</Text>
+              </View>
+              <View style={dynamicStyles.statCard}>
+                <Calendar size={20} color={colors.secondary} />
+                <Text style={dynamicStyles.statCardValue}>
+                  {orderStats.lastOrderDate ? new Date(orderStats.lastOrderDate).toLocaleDateString() : 'N/A'}
+                </Text>
+                <Text style={dynamicStyles.statCardLabel}>Last Order</Text>
+              </View>
             </View>
           </View>
 
@@ -227,6 +410,37 @@ export default function ProfileScreen() {
             </TouchableOpacity>
           </View>
 
+          {/* Referral Section */}
+          {userProfile.referralCode && (
+            <View style={dynamicStyles.section}>
+              <Text style={dynamicStyles.sectionTitle}>Refer & Earn</Text>
+              <View style={dynamicStyles.referralCard}>
+                <View style={dynamicStyles.referralInfo}>
+                  <Users size={20} color={colors.primary} />
+                  <Text style={dynamicStyles.referralText}>
+                    Invite friends and earn 100 points per referral!
+                  </Text>
+                </View>
+                <View style={dynamicStyles.referralCodeContainer}>
+                  <Text style={dynamicStyles.referralCodeLabel}>Your Referral Code:</Text>
+                  <View style={dynamicStyles.referralCodeBox}>
+                    <Text style={dynamicStyles.referralCode}>{userProfile.referralCode}</Text>
+                    <TouchableOpacity onPress={handleCopyReferralCode} style={dynamicStyles.copyButton}>
+                      <Copy size={16} color={colors.primary} />
+                    </TouchableOpacity>
+                  </View>
+                  <TouchableOpacity onPress={handleShareReferralCode} style={dynamicStyles.shareButton}>
+                    <Share2 size={16} color={colors.primary} />
+                    <Text style={dynamicStyles.shareButtonText}>Share Code</Text>
+                  </TouchableOpacity>
+                </View>
+                <Text style={dynamicStyles.referralStats}>
+                  Total Referrals: {userProfile.totalReferrals || 0}
+                </Text>
+              </View>
+            </View>
+          )}
+
           {/* Preferences */}
           <View style={dynamicStyles.section}>
             <Text style={dynamicStyles.sectionTitle}>{t('preferences')}</Text>
@@ -238,7 +452,7 @@ export default function ProfileScreen() {
               </View>
               <Switch
                 value={notificationsEnabled}
-                onValueChange={setNotificationsEnabled}
+                onValueChange={handleNotificationToggle}
                 trackColor={{ false: colors.border, true: isDarkMode ? colors.primary + '40' : '#DBEAFE' }}
                 thumbColor={notificationsEnabled ? colors.primary : colors.textMuted}
               />
@@ -297,6 +511,22 @@ export default function ProfileScreen() {
               <ChevronRight size={16} color={colors.textSecondary} />
             </TouchableOpacity>
 
+            <TouchableOpacity style={dynamicStyles.menuItem} onPress={handleContactSupport}>
+              <View style={dynamicStyles.menuItemLeft}>
+                <Phone size={20} color={colors.textSecondary} />
+                <Text style={dynamicStyles.menuItemText}>Call Support</Text>
+              </View>
+              <ChevronRight size={16} color={colors.textSecondary} />
+            </TouchableOpacity>
+
+            <TouchableOpacity style={dynamicStyles.menuItem} onPress={handleEmailSupport}>
+              <View style={dynamicStyles.menuItemLeft}>
+                <Mail size={20} color={colors.textSecondary} />
+                <Text style={dynamicStyles.menuItemText}>Email Support</Text>
+              </View>
+              <ChevronRight size={16} color={colors.textSecondary} />
+            </TouchableOpacity>
+
             <TouchableOpacity style={dynamicStyles.menuItem} onPress={handleSettings}>
               <View style={dynamicStyles.menuItemLeft}>
                 <Settings size={20} color={colors.textSecondary} />
@@ -310,7 +540,7 @@ export default function ProfileScreen() {
           <View style={dynamicStyles.accountInfo}>
             <Text style={dynamicStyles.accountInfoTitle}>{t('accountInformation')}</Text>
             <Text style={dynamicStyles.accountInfoText}>
-              {t('memberSince')} {new Date(userProfile.createdAt).getFullYear()}
+              {t('memberSince')} {getMemberSinceDate()}
             </Text>
             <Text style={dynamicStyles.accountInfoText}>
               {t('userId')}: {user.uid.substring(0, 8)}...
@@ -333,6 +563,8 @@ export default function ProfileScreen() {
               {loading ? t('signingOut') : t('signOut')}
             </Text>
           </TouchableOpacity>
+
+
 
           {/* App Version */}
           <View style={dynamicStyles.appVersion}>
@@ -465,10 +697,7 @@ const createStyles = (colors: any, isDarkMode: boolean) => StyleSheet.create({
     borderRadius: 12,
     padding: 16,
     alignItems: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.08,
-    shadowRadius: 4,
+    boxShadow: '0px 2px 4px rgba(0, 0, 0, 0.08)',
     elevation: 3,
     gap: 8,
   },
@@ -560,10 +789,7 @@ const createStyles = (colors: any, isDarkMode: boolean) => StyleSheet.create({
     paddingVertical: 16,
     borderRadius: 12,
     gap: 8,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.08,
-    shadowRadius: 4,
+    boxShadow: '0px 2px 4px rgba(0, 0, 0, 0.08)',
     elevation: 3,
   },
   logoutButtonDisabled: {
@@ -581,4 +807,97 @@ const createStyles = (colors: any, isDarkMode: boolean) => StyleSheet.create({
     fontSize: 12,
     color: colors.textMuted,
   },
+  // New styles for order statistics and referral section
+  statsGrid: {
+    flexDirection: 'row',
+    justifyContent: 'space-around',
+    marginTop: 10,
+  },
+  statCard: {
+    alignItems: 'center',
+    flex: 1,
+    padding: 15,
+    borderRadius: 12,
+    backgroundColor: colors.surfaceLight,
+    marginHorizontal: 5,
+  },
+  statCardValue: {
+    fontSize: 24,
+    fontWeight: '700',
+    color: colors.text,
+    marginTop: 10,
+  },
+  statCardLabel: {
+    fontSize: 12,
+    color: colors.textSecondary,
+    marginTop: 5,
+  },
+  referralCard: {
+    backgroundColor: colors.surface,
+    borderRadius: 12,
+    padding: 20,
+    marginTop: 10,
+    borderWidth: 1,
+    borderColor: colors.borderLight,
+  },
+  referralInfo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 15,
+  },
+  referralText: {
+    fontSize: 14,
+    color: colors.textSecondary,
+    marginLeft: 10,
+  },
+  referralCodeContainer: {
+    marginBottom: 15,
+  },
+  referralCodeLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.text,
+    marginBottom: 8,
+  },
+  referralCodeBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surfaceLight,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  referralCode: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: colors.text,
+    flex: 1,
+  },
+  copyButton: {
+    padding: 5,
+  },
+  shareButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.primary + '10',
+    borderRadius: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+  },
+  shareButtonText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.primary,
+    marginLeft: 8,
+  },
+  referralStats: {
+    fontSize: 14,
+    color: colors.textSecondary,
+    textAlign: 'center',
+    marginTop: 10,
+  },
+  surfaceLight: {
+    backgroundColor: isDarkMode ? colors.border : '#F8FAFC',
+  },
+
 });

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, ReactNode, useMemo, useCallback } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 // Language translations
@@ -527,38 +527,38 @@ export const AppProvider: React.FC<AppProviderProps> = ({ children }) => {
     }
   };
 
-  const setLanguage = async (lang: 'en' | 'te') => {
+  const setLanguage = useCallback(async (lang: 'en' | 'te') => {
     try {
       setLanguageState(lang);
       await AsyncStorage.setItem('app_language', lang);
     } catch (error) {
       console.error('Error saving language:', error);
     }
-  };
+  }, []);
 
-  const setIsDarkMode = async (dark: boolean) => {
+  const setIsDarkMode = useCallback(async (dark: boolean) => {
     try {
       setIsDarkModeState(dark);
       await AsyncStorage.setItem('app_dark_mode', JSON.stringify(dark));
     } catch (error) {
       console.error('Error saving dark mode:', error);
     }
-  };
+  }, []);
 
-  const t = (key: string): string => {
+  const t = useMemo(() => (key: string): string => {
     return translations[language][key] || key;
-  };
+  }, [language]);
 
-  const colors = isDarkMode ? darkColors : lightColors;
+  const colors = useMemo(() => isDarkMode ? darkColors : lightColors, [isDarkMode]);
 
-  const value: AppContextType = {
+  const value: AppContextType = useMemo(() => ({
     language,
     isDarkMode,
     setLanguage,
     setIsDarkMode,
     t,
     colors,
-  };
+  }), [language, isDarkMode, setLanguage, setIsDarkMode, t, colors]);
 
   return (
     <AppContext.Provider value={value}>

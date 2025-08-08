@@ -23,12 +23,19 @@ import {
   Check,
   Shield,
   Truck,
+  Plus,
+  Minus,
 } from 'lucide-react-native';
 import { StatusBar } from 'expo-status-bar';
-import { useAuth } from '@/hooks/useAuth';
+import { useAuth } from '@/contexts/AuthContext';
 import { paymentService, PaymentData } from '@/services/paymentService';
 import { ordersService, Order, OrderItem } from '@/services/ordersService';
+import { rewardsService } from '@/services/rewardsService';
 import { useApp } from '@/contexts/AppContext';
+import { useCart } from '@/contexts/CartContext';
+import RazorpayCheckout from 'react-native-razorpay';
+import { generateOrderNumber } from '../utils/generateOrderNumber';
+// Remove the import for calculateSubscriptionPrice since we'll use the context method
 
 // Razorpay types for web
 declare global {
@@ -40,6 +47,7 @@ declare global {
 export default function CheckoutScreen() {
   const { user, userProfile } = useAuth();
   const { t, colors, isDarkMode } = useApp();
+  const { items, getCartTotal, clearCart, getItemPricing } = useCart();
   const [selectedAddress, setSelectedAddress] = useState(0);
   const [selectedPayment, setSelectedPayment] = useState(0);
   const [appliedRewards, setAppliedRewards] = useState(0);
@@ -47,87 +55,115 @@ export default function CheckoutScreen() {
   const [loading, setLoading] = useState(false);
   const [processingPayment, setProcessingPayment] = useState(false);
 
-  // Mock order data - in real app, get from cart/state
-  const orderData = {
-    product: {
-      name: 'Fresh Cow Milk',
-      image: 'https://images.pexels.com/photos/236010/pexels-photo-236010.jpeg?auto=compress&cs=tinysrgb&w=400',
-    },
-    orderType: 'subscribe',
-    frequency: 'daily',
-    volume: '1L',
-    quantity: 2,
-    deliveryCount: 30,
-    basePrice: 100,
-    discount: 10,
-    finalPrice: 90,
-  };
-
-  const addresses = userProfile?.addresses || [
-    {
-      id: '1',
-      label: 'Home',
-      address: '123 Main Street, Jubilee Hills, Hyderabad, 500033',
-      isDefault: true,
-    },
-    {
-      id: '2',
-      label: 'Office',
-      address: '456 Tech Park, HITEC City, Hyderabad, 500081',
-      isDefault: false,
-    },
-  ];
+  const addresses = userProfile?.addresses || [];
 
   const paymentMethods = paymentService.getPaymentMethods();
 
   const userPoints = userProfile?.points || 0;
+  const walletBalance = userProfile?.walletBalance || 0;
+  
   const rewardOptions = [
     { points: 100, discount: 10, label: '₹10 off' },
     { points: 200, discount: 25, label: '₹25 off' },
     { points: 500, discount: 75, label: '₹75 off' },
   ];
 
+  const [useWalletBalance, setUseWalletBalance] = useState(false);
+  const [walletAmount, setWalletAmount] = useState(0);
+  
+  // GST and delivery calculations
+  const GST_RATE = 0.05; // 5% GST for milk products
+  const DELIVERY_FEE = 30; // Base delivery fee
+  const FREE_DELIVERY_THRESHOLD = 500; // Free delivery above ₹500
+  const DELIVERY_DISCOUNT_THRESHOLD = 300; // Delivery discount above ₹300
+  const DELIVERY_DISCOUNT_RATE = 0.50; // 50% off delivery fee above ₹300
+
   useEffect(() => {
     // Load Razorpay script
     loadRazorpayScript();
   }, []);
 
-  const loadRazorpayScript = () => {
-    return new Promise((resolve) => {
-      if (typeof window !== 'undefined' && window.Razorpay) {
-        resolve(true);
-        return;
+  // Update wallet amount when rewards change
+  useEffect(() => {
+    if (useWalletBalance) {
+      const pricing = calculateTotal();
+      const maxAmount = Math.min(walletBalance, pricing.subtotal + pricing.totalGst + pricing.deliveryFeeAfterDiscount - appliedRewards);
+      if (walletAmount > maxAmount) {
+        setWalletAmount(Math.max(0, maxAmount));
       }
+    }
+  }, [appliedRewards, useWalletBalance]);
 
-      const script = document.createElement('script');
-      script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-      script.onload = () => resolve(true);
-      script.onerror = () => resolve(false);
-      document.body.appendChild(script);
-    });
+  // Razorpay script loader for React Native (no-op)
+  const loadRazorpayScript = () => {
+    // In React Native, Razorpay SDK should be linked natively, so just resolve true
+    return Promise.resolve(true);
   };
 
   const calculateTotal = () => {
-    const subtotal = orderData.finalPrice * orderData.deliveryCount;
-    const deliveryFee = orderData.orderType === 'subscribe' ? 0 : 20;
-    const rewardDiscount = appliedRewards;
-    const total = subtotal + deliveryFee - rewardDiscount;
+    const subtotal = getCartTotal();
     
-    return { subtotal, deliveryFee, rewardDiscount, total };
+    // Calculate delivery fee with discounts
+    let deliveryFee = 0;
+    let deliveryDiscount = 0;
+    let deliveryFeeAfterDiscount = 0;
+    
+    if (!items.some(item => item.orderType === 'subscribe')) {
+      if (subtotal >= FREE_DELIVERY_THRESHOLD) {
+        deliveryFee = 0;
+        deliveryDiscount = 0;
+        deliveryFeeAfterDiscount = 0;
+      } else if (subtotal >= DELIVERY_DISCOUNT_THRESHOLD) {
+        deliveryFee = DELIVERY_FEE;
+        deliveryDiscount = deliveryFee * DELIVERY_DISCOUNT_RATE;
+        deliveryFeeAfterDiscount = deliveryFee - deliveryDiscount;
+      } else {
+        deliveryFee = DELIVERY_FEE;
+        deliveryDiscount = 0;
+        deliveryFeeAfterDiscount = deliveryFee;
+      }
+    }
+    
+    // Calculate GST (5% on subtotal + delivery fee)
+    const gstOnSubtotal = subtotal * GST_RATE;
+    const gstOnDelivery = deliveryFeeAfterDiscount * GST_RATE;
+    const totalGst = gstOnSubtotal + gstOnDelivery;
+    
+    // Calculate discounts
+    const rewardDiscount = appliedRewards;
+    const walletDiscount = useWalletBalance ? Math.min(walletAmount, subtotal + totalGst + deliveryFeeAfterDiscount - rewardDiscount) : 0;
+    
+    // Calculate final total
+    const total = subtotal + totalGst + deliveryFeeAfterDiscount - rewardDiscount - walletDiscount;
+    
+    return { 
+      subtotal, 
+      gstOnSubtotal,
+      gstOnDelivery,
+      totalGst,
+      deliveryFee,
+      deliveryDiscount,
+      deliveryFeeAfterDiscount,
+      rewardDiscount, 
+      walletDiscount, 
+      total,
+      freeDeliveryEligible: subtotal >= FREE_DELIVERY_THRESHOLD,
+      deliveryDiscountEligible: subtotal >= DELIVERY_DISCOUNT_THRESHOLD && subtotal < FREE_DELIVERY_THRESHOLD
+    };
   };
 
   const createOrderItems = (): OrderItem[] => {
-    return [{
-      productId: '1',
-      name: orderData.product.name,
-      image: orderData.product.image,
-      quantity: orderData.quantity,
-      volume: orderData.volume,
-      price: orderData.finalPrice,
-    }];
+    return items.map(item => ({
+      productId: item.product.id,
+      name: item.product.name,
+      image: item.product.image || '',
+      quantity: item.quantity,
+      volume: item.volume,
+      price: getItemPricing(item).finalPrice,
+    }));
   };
 
-  const handleRazorpayPayment = async (total: number) => {
+  const handleRazorpayPayment = async (total: number, orderId?: string) => {
     if (!user || !userProfile) {
       Alert.alert('Error', 'User information not available');
       return;
@@ -136,21 +172,30 @@ export default function CheckoutScreen() {
     try {
       setProcessingPayment(true);
 
-      // Create order in our system first
+      // Always create the order object here
       const orderItems = createOrderItems();
+      const frequencyValue = items.find(item => item.frequency)?.frequency as 'weekly' | 'monthly' | '6-month' | undefined;
+      const pricing = calculateTotal();
       const newOrder: Omit<Order, 'id'> = {
         userId: user.uid,
         items: orderItems,
         total,
-        status: 'confirmed',
-        orderType: orderData.orderType as 'one-time' | 'subscription',
-        frequency: orderData.frequency as 'daily' | 'weekly' | 'monthly',
-        deliveryDate: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().split('T')[0], // Tomorrow
+        status: 'pending',
+        orderType: items.some(item => item.orderType === 'subscribe') ? 'subscription' : 'one-time',
+        ...(frequencyValue ? { frequency: frequencyValue } : {}),
+        deliveryDate: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().split('T')[0],
         deliveryTime: '6:00 AM',
         deliveryType: 'morning',
         address: addresses[selectedAddress].address,
         paymentMethod: paymentMethods[selectedPayment].name,
         orderTime: new Date(),
+        gstOnSubtotal: pricing.gstOnSubtotal,
+        gstOnDelivery: pricing.gstOnDelivery,
+        totalGst: pricing.totalGst,
+        deliveryFee: pricing.deliveryFee,
+        deliveryDiscount: pricing.deliveryDiscount,
+        deliveryFeeAfterDiscount: pricing.deliveryFeeAfterDiscount,
+        subtotal: pricing.subtotal,
         trackingSteps: [
           { title: 'Order Placed', completed: true, time: new Date().toLocaleTimeString() },
           { title: 'Order Confirmed', completed: false, time: '' },
@@ -160,159 +205,80 @@ export default function CheckoutScreen() {
         ],
       };
 
-      const orderId = await ordersService.createOrder(newOrder);
+      // Generate a meaningful order number with delivery type and user initials
+      const deliveryType = 'morning'; // or get from newOrder.deliveryType if dynamic
+      const userInitials = userProfile?.name ? userProfile.name.slice(0, 2).toUpperCase() : '';
+      const simpleOrderNumber = generateOrderNumber(deliveryType, userInitials);
+      // Create the order document in Firestore with this order number before payment
+      await ordersService.createOrderWithId(simpleOrderNumber, newOrder);
 
-      // Prepare payment data
-      const paymentData: PaymentData = {
-        amount: total,
-        currency: 'INR',
-        orderId,
-        customerInfo: {
-          name: userProfile.name,
-          email: userProfile.email,
-          phone: userProfile.phone || '',
-        },
-        orderDetails: {
-          items: orderItems,
-          deliveryAddress: addresses[selectedAddress].address,
-          deliveryDate: newOrder.deliveryDate,
-          deliveryTime: newOrder.deliveryTime,
-        },
-      };
-
-      // Create Razorpay order
-      const razorpayOrder = await paymentService.createRazorpayOrder(paymentData);
-
-      // Configure Razorpay options
+      // Use Razorpay React Native SDK in test mode (no order_id)
       const options = {
-        key: 'rzp_test_9WaALlexfGlnyg', // Replace with your Razorpay key
-        amount: total * 100, // Amount in paise
+        description: `Order for ${items.length} item${items.length > 1 ? 's' : ''}`,
+        image: 'https://your-logo-url.com/logo.png',
         currency: 'INR',
-        name: 'Govupalu',
-        description: `Order for ${orderData.product.name}`,
-        order_id: razorpayOrder.id,
-        handler: async (response: any) => {
-          try {
-            // Verify payment
-            const isVerified = await paymentService.verifyPayment({
-              razorpay_payment_id: response.razorpay_payment_id,
-              razorpay_order_id: response.razorpay_order_id,
-              razorpay_signature: response.razorpay_signature,
-            });
-
-            if (isVerified) {
-              // Process successful payment
-              await paymentService.processSuccessfulPayment(
-                user.uid,
-                orderId,
-                response,
-                total
-              );
-
-              Alert.alert(
-                'Payment Successful!',
-                'Your order has been placed successfully.',
-                [{ text: 'View Order', onPress: () => router.push('/(tabs)/orders') }]
-              );
-            } else {
-              throw new Error('Payment verification failed');
-            }
-          } catch (error) {
-            console.error('Payment processing error:', error);
-            await paymentService.handlePaymentFailure(orderId, 'Payment verification failed');
-            Alert.alert('Payment Failed', 'There was an issue processing your payment. Please try again.');
-          }
-        },
+        key: process.env.EXPO_PUBLIC_RAZORPAY_KEY_ID || 'rzp_test_1234567890', // fallback for dev
+        amount: total * 100, // in paise
+        name: 'Bolt Express',
         prefill: {
           name: userProfile.name,
           email: userProfile.email,
           contact: userProfile.phone || '',
         },
+        theme: { color: '#2563EB' },
         notes: {
-          address: addresses[selectedAddress].address,
-          orderId: orderId,
-        },
-        theme: {
-          color: '#2563EB',
-        },
-        modal: {
-          ondismiss: async () => {
-            await paymentService.handlePaymentFailure(orderId, 'Payment cancelled by user');
-            Alert.alert('Payment Cancelled', 'Your payment was cancelled.');
-          },
+          address: newOrder.address,
+          orderNumber: simpleOrderNumber,
         },
       };
 
-      // Open Razorpay checkout
-      if (window.Razorpay) {
-        const rzp = new window.Razorpay(options);
-        rzp.open();
-      } else {
-        throw new Error('Razorpay not loaded');
-      }
+      RazorpayCheckout.open(options)
+        .then(async (data) => {
+          // Payment Success
+          const success = await paymentService.processPayment(
+            user.uid,
+            simpleOrderNumber,
+            total,
+            'razorpay',
+            {
+              razorpay_payment_id: data.razorpay_payment_id,
+              razorpay_order_id: data.razorpay_order_id,
+              razorpay_signature: data.razorpay_signature,
+            }
+          );
+          if (success) {
+            clearCart();
+            Alert.alert(
+              'Payment Successful!',
+              `Your order (${simpleOrderNumber}) has been placed successfully.`,
+              [{ text: 'View Order', onPress: () => router.push('/(tabs)/orders') }]
+            );
+          } else {
+            Alert.alert('Payment Failed', 'Payment processing failed. Please try again.');
+          }
+        })
+        .catch(async (error) => {
+          // Improved error handling
+          console.error('Razorpay payment error:', error);
+          let message = 'Your payment was cancelled.';
+          if (error && error.description) {
+            if (error.description.toLowerCase().includes('cancel')) {
+              message = 'You cancelled the payment.';
+            } else {
+              message = error.description;
+            }
+          } else if (error && error.error && error.error.description) {
+            message = error.error.description;
+          }
+          await paymentService.handlePaymentFailure(simpleOrderNumber, message);
+          Alert.alert('Payment Cancelled', message);
+        })
+        .finally(() => {
+          setProcessingPayment(false);
+        });
     } catch (error) {
       console.error('Payment initiation error:', error);
       Alert.alert('Payment Error', 'Failed to initiate payment. Please try again.');
-    } finally {
-      setProcessingPayment(false);
-    }
-  };
-
-  const handleCODPayment = async (total: number) => {
-    if (!user || !userProfile) {
-      Alert.alert('Error', 'User information not available');
-      return;
-    }
-
-    try {
-      setProcessingPayment(true);
-
-      // Create order for COD
-      const orderItems = createOrderItems();
-      const newOrder: Omit<Order, 'id'> = {
-        userId: user.uid,
-        items: orderItems,
-        total,
-        status: 'confirmed',
-        orderType: orderData.orderType as 'one-time' | 'subscription',
-        frequency: orderData.frequency as 'daily' | 'weekly' | 'monthly',
-        deliveryDate: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-        deliveryTime: '6:00 AM',
-        deliveryType: 'morning',
-        address: addresses[selectedAddress].address,
-        paymentMethod: 'Cash on Delivery',
-        orderTime: new Date(),
-        trackingSteps: [
-          { title: 'Order Placed', completed: true, time: new Date().toLocaleTimeString() },
-          { title: 'Order Confirmed', completed: true, time: new Date().toLocaleTimeString() },
-          { title: 'Preparing', completed: false, time: '' },
-          { title: 'Out for Delivery', completed: false, time: '' },
-          { title: 'Delivered', completed: false, time: '' },
-        ],
-      };
-
-      const orderId = await ordersService.createOrder(newOrder);
-
-      // Add reward points for COD orders too
-      const points = await rewardsService.calculatePointsForPurchase(total);
-      if (points > 0) {
-        await rewardsService.addPoints(
-          user.uid,
-          points,
-          `Points earned from COD order #${orderId.substring(0, 8)}`,
-          orderId
-        );
-      }
-
-      Alert.alert(
-        'Order Placed!',
-        'Your Cash on Delivery order has been placed successfully.',
-        [{ text: 'View Order', onPress: () => router.push('/(tabs)/orders') }]
-      );
-    } catch (error) {
-      console.error('COD order error:', error);
-      Alert.alert('Order Failed', 'Failed to place order. Please try again.');
-    } finally {
       setProcessingPayment(false);
     }
   };
@@ -331,11 +297,92 @@ export default function CheckoutScreen() {
     const pricing = calculateTotal();
     const selectedPaymentMethod = paymentMethods[selectedPayment];
 
-    if (selectedPaymentMethod.id === 'cod') {
-      await handleCODPayment(pricing.total);
-    } else {
-      await handleRazorpayPayment(pricing.total);
+    try {
+      setProcessingPayment(true);
+
+      // Create order in our system first
+      const orderItems = createOrderItems();
+      const frequencyValue = items.find(item => item.frequency)?.frequency as 'weekly' | 'monthly' | '6-month' | undefined;
+      const newOrder: Omit<Order, 'id'> = {
+        userId: user.uid,
+        items: orderItems,
+        total: pricing.total,
+        status: 'pending',
+        orderType: items.some(item => item.orderType === 'subscribe') ? 'subscription' : 'one-time',
+        // Only include frequency if defined
+        ...(frequencyValue ? { frequency: frequencyValue } : {}),
+        deliveryDate: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+        deliveryTime: '6:00 AM',
+        deliveryType: 'morning',
+        address: addresses[selectedAddress].address,
+        paymentMethod: selectedPaymentMethod.name,
+        orderTime: new Date(),
+        gstOnSubtotal: pricing.gstOnSubtotal,
+        gstOnDelivery: pricing.gstOnDelivery,
+        totalGst: pricing.totalGst,
+        deliveryFee: pricing.deliveryFee,
+        deliveryDiscount: pricing.deliveryDiscount,
+        deliveryFeeAfterDiscount: pricing.deliveryFeeAfterDiscount,
+        subtotal: pricing.subtotal,
+        trackingSteps: [
+          { title: 'Order Placed', completed: true, time: new Date().toLocaleTimeString() },
+          { title: 'Order Confirmed', completed: false, time: '' },
+          { title: 'Preparing', completed: false, time: '' },
+          { title: 'Out for Delivery', completed: false, time: '' },
+          { title: 'Delivered', completed: false, time: '' },
+        ],
+      };
+
+      const orderId = await ordersService.createOrder(newOrder);
+
+      // Process payment based on method
+      if (selectedPaymentMethod.id === 'cod') {
+        const success = await paymentService.processPayment(
+          user.uid,
+          orderId,
+          pricing.total,
+          'cod'
+        );
+
+        if (success) {
+          clearCart();
+          Alert.alert(
+            'Order Placed!',
+            'Your Cash on Delivery order has been placed successfully.',
+            [{ text: 'View Order', onPress: () => router.push('/(tabs)/orders') }]
+          );
+        } else {
+          Alert.alert('Order Failed', 'Failed to place order. Please try again.');
+        }
+      } else {
+        // For online payments, proceed with Razorpay
+        await handleRazorpayPayment(pricing.total, orderId);
+      }
+    } catch (error) {
+      console.error('Order placement error:', error);
+      Alert.alert('Order Failed', 'Failed to place order. Please try again.');
+    } finally {
+      setProcessingPayment(false);
     }
+  };
+
+  const handleWalletToggle = () => {
+    if (!useWalletBalance) {
+      setUseWalletBalance(true);
+      const pricing = calculateTotal();
+      const maxAmount = Math.min(walletBalance, pricing.subtotal + pricing.totalGst + pricing.deliveryFeeAfterDiscount - appliedRewards);
+      setWalletAmount(Math.max(0, maxAmount));
+    } else {
+      setUseWalletBalance(false);
+      setWalletAmount(0);
+    }
+  };
+
+  const handleWalletAmountChange = (amount: number) => {
+    const pricing = calculateTotal();
+    const maxAmount = Math.min(walletBalance, pricing.subtotal + pricing.totalGst + pricing.deliveryFeeAfterDiscount - appliedRewards);
+    const newAmount = Math.max(0, Math.min(amount, maxAmount));
+    setWalletAmount(newAmount);
   };
 
   const pricing = calculateTotal();
@@ -356,20 +403,60 @@ export default function CheckoutScreen() {
         <ScrollView showsVerticalScrollIndicator={false}>
           {/* Order Summary */}
           <View style={dynamicStyles.section}>
-            <Text style={dynamicStyles.sectionTitle}>Order Summary</Text>
-            <View style={dynamicStyles.orderCard}>
-              <Image source={{ uri: orderData.product.image }} style={dynamicStyles.productImage} />
-              <View style={dynamicStyles.orderInfo}>
-                <Text style={dynamicStyles.productName}>{orderData.product.name}</Text>
-                <Text style={dynamicStyles.orderDetails}>
-                  {orderData.orderType === 'subscribe' ? 'Subscription' : 'One-time'} • {orderData.frequency}
+            <Text style={dynamicStyles.sectionTitle}>Your Order ({items.length} items)</Text>
+            
+            {/* Delivery Banner */}
+            {!pricing.freeDeliveryEligible && pricing.subtotal > 0 && (
+              <View style={dynamicStyles.freeDeliveryBanner}>
+                <Text style={dynamicStyles.freeDeliveryText}>
+                  {!pricing.deliveryDiscountEligible && pricing.subtotal < DELIVERY_DISCOUNT_THRESHOLD ? (
+                    `Add ₹${(DELIVERY_DISCOUNT_THRESHOLD - pricing.subtotal).toFixed(0)} more for 50% off delivery!`
+                  ) : !pricing.freeDeliveryEligible ? (
+                    `Add ₹${(FREE_DELIVERY_THRESHOLD - pricing.subtotal).toFixed(0)} more for FREE delivery!`
+                  ) : (
+                    'FREE delivery eligible!'
+                  )}
                 </Text>
-                <Text style={dynamicStyles.orderDetails}>
-                  {orderData.volume} × {orderData.quantity} • {orderData.deliveryCount} deliveries
-                </Text>
-                <Text style={dynamicStyles.orderPrice}>₹{orderData.finalPrice} per delivery</Text>
               </View>
-            </View>
+            )}
+            
+            {items.map((item, index) => (
+              <View key={item.id} style={[dynamicStyles.orderCard, index > 0 && dynamicStyles.orderCardMargin]}>
+                <Image source={{ uri: item.product.image }} style={dynamicStyles.productImage} />
+                <View style={dynamicStyles.orderInfo}>
+                  <Text style={dynamicStyles.productName}>{item.product.name}</Text>
+                  <Text style={dynamicStyles.orderDetails}>
+                    {item.orderType === 'subscribe' ? 'Subscription' : 'One-time'} • {item.volume}
+                  </Text>
+                  {item.orderType === 'subscribe' && item.frequency ? (
+                    <Text style={dynamicStyles.orderDetails}>
+                      {item.frequency} • {item.selectedDays?.length ? item.selectedDays.length : 0} days selected
+                    </Text>
+                  ) : null}
+                  <Text style={dynamicStyles.orderDetails}>
+                    {item.volume} × {item.quantity} • {getItemPricing(item).deliveries} deliveries
+                  </Text>
+                  
+                  {/* Enhanced Price Display */}
+                  {(() => {
+                    const itemPricing = getItemPricing(item);
+                    return (
+                      <View style={dynamicStyles.orderPriceContainer}>
+                        {itemPricing.discountPercent > 0 ? (
+                          <>
+                            <Text style={dynamicStyles.originalOrderPrice}>₹{itemPricing.totalPrice.toFixed(0)}</Text>
+                            <Text style={dynamicStyles.finalOrderPrice}>₹{itemPricing.finalPrice.toFixed(0)}</Text>
+                            <Text style={dynamicStyles.orderSavingsText}>Save ₹{itemPricing.savings.toFixed(0)}</Text>
+                          </>
+                        ) : (
+                          <Text style={dynamicStyles.finalOrderPrice}>₹{itemPricing.finalPrice.toFixed(0)}</Text>
+                        )}
+                      </View>
+                    );
+                  })()}
+                </View>
+              </View>
+            ))}
           </View>
 
           {/* Delivery Address */}
@@ -411,11 +498,9 @@ export default function CheckoutScreen() {
                 key={method.id}
                 style={[
                   dynamicStyles.paymentCard,
-                  selectedPayment === index && dynamicStyles.selectedCard,
-                  !method.enabled && dynamicStyles.disabledCard
+                  selectedPayment === index && dynamicStyles.selectedCard
                 ]}
-                onPress={() => method.enabled && setSelectedPayment(index)}
-                disabled={!method.enabled}
+                onPress={() => setSelectedPayment(index)}
               >
                 <View style={dynamicStyles.radioButton}>
                   {selectedPayment === index && <View style={dynamicStyles.radioButtonInner} />}
@@ -425,7 +510,7 @@ export default function CheckoutScreen() {
                   <Text style={dynamicStyles.paymentType}>{method.name}</Text>
                   <Text style={dynamicStyles.paymentDetails}>{method.description}</Text>
                 </View>
-                {method.id !== 'cod' && (
+                {method.id === 'online' && (
                   <View style={dynamicStyles.secureIcon}>
                     <Shield size={16} color={colors.success} />
                   </View>
@@ -434,15 +519,74 @@ export default function CheckoutScreen() {
             ))}
           </View>
 
-          {/* Rewards & Coupons */}
+          {/* Rewards & Wallet */}
           <View style={dynamicStyles.section}>
+            <Text style={dynamicStyles.sectionTitle}>Rewards & Wallet</Text>
+            
+            {/* Wallet Balance */}
+            <View style={dynamicStyles.walletSection}>
+              <View style={dynamicStyles.walletHeader}>
+                <View style={dynamicStyles.walletInfo}>
+                  <Text style={dynamicStyles.walletLabel}>Wallet Balance</Text>
+                  <Text style={dynamicStyles.walletAmount}>₹{walletBalance.toFixed(0)}</Text>
+                </View>
+                <TouchableOpacity
+                  style={[
+                    dynamicStyles.walletToggle,
+                    useWalletBalance && dynamicStyles.walletToggleActive
+                  ]}
+                  onPress={handleWalletToggle}
+                >
+                  <Text style={[
+                    dynamicStyles.walletToggleText,
+                    useWalletBalance && dynamicStyles.walletToggleTextActive
+                  ]}>
+                    {useWalletBalance ? 'Using' : 'Use'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+              
+              {useWalletBalance && walletBalance > 0 && (
+                <View style={dynamicStyles.walletAmountSection}>
+                  <Text style={dynamicStyles.walletAmountLabel}>Amount to use:</Text>
+                  <View style={dynamicStyles.walletAmountInput}>
+                    <Text style={dynamicStyles.walletAmountSymbol}>₹</Text>
+                    <Text style={dynamicStyles.walletAmountValue}>
+                      {walletAmount.toFixed(0)}
+                    </Text>
+                  </View>
+                  <View style={dynamicStyles.walletAmountButtons}>
+                    <TouchableOpacity
+                      style={dynamicStyles.walletAmountButton}
+                      onPress={() => handleWalletAmountChange(walletAmount - 10)}
+                    >
+                      <Text style={dynamicStyles.walletAmountButtonText}>-10</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={dynamicStyles.walletAmountButton}
+                      onPress={() => handleWalletAmountChange(walletAmount + 10)}
+                    >
+                      <Text style={dynamicStyles.walletAmountButtonText}>+10</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={dynamicStyles.walletAmountButton}
+                      onPress={() => handleWalletAmountChange(calculateTotal().subtotal)}
+                    >
+                      <Text style={dynamicStyles.walletAmountButtonText}>Max</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              )}
+            </View>
+
+            {/* Rewards Points */}
             <TouchableOpacity
               style={dynamicStyles.rewardsHeader}
               onPress={() => setShowRewards(!showRewards)}
             >
               <View style={dynamicStyles.rewardsHeaderLeft}>
                 <Gift size={20} color={colors.accent} />
-                <Text style={dynamicStyles.sectionTitle}>Rewards & Coupons</Text>
+                <Text style={dynamicStyles.rewardsTitle}>Rewards Points</Text>
               </View>
               <View style={dynamicStyles.rewardsHeaderRight}>
                 <Text style={dynamicStyles.pointsText}>{userPoints} points</Text>
@@ -485,30 +629,90 @@ export default function CheckoutScreen() {
             <Text style={dynamicStyles.sectionTitle}>Price Breakdown</Text>
             <View style={dynamicStyles.priceCard}>
               <View style={dynamicStyles.priceRow}>
-                <Text style={dynamicStyles.priceLabel}>Subtotal ({orderData.deliveryCount} deliveries)</Text>
-                <Text style={dynamicStyles.priceValue}>₹{pricing.subtotal}</Text>
+                <Text style={dynamicStyles.priceLabel}>Subtotal ({items.length} items)</Text>
+                <Text style={dynamicStyles.priceValue}>₹{pricing.subtotal.toFixed(0)}</Text>
               </View>
+              
+              {/* GST on Subtotal */}
+              <View style={dynamicStyles.priceRow}>
+                <Text style={dynamicStyles.priceLabel}>GST on Products (5%)</Text>
+                <Text style={dynamicStyles.priceValue}>₹{pricing.gstOnSubtotal.toFixed(0)}</Text>
+              </View>
+              
+              {/* Delivery Fee */}
               {pricing.deliveryFee > 0 && (
                 <View style={dynamicStyles.priceRow}>
-                  <Text style={dynamicStyles.priceLabel}>Delivery Fee</Text>
+                  <Text style={dynamicStyles.priceLabel}>Base Delivery Fee</Text>
                   <Text style={dynamicStyles.priceValue}>₹{pricing.deliveryFee}</Text>
                 </View>
               )}
-              {orderData.discount > 0 && (
+              
+              {/* Delivery Discount */}
+              {pricing.deliveryDiscount > 0 && (
                 <View style={dynamicStyles.priceRow}>
-                  <Text style={dynamicStyles.priceLabel}>Subscription Discount</Text>
-                  <Text style={dynamicStyles.discountValue}>-₹{orderData.discount * orderData.deliveryCount}</Text>
+                  <Text style={dynamicStyles.priceLabel}>Delivery Discount</Text>
+                  <Text style={dynamicStyles.discountValue}>-₹{pricing.deliveryDiscount.toFixed(0)}</Text>
                 </View>
               )}
+              
+              {/* Final Delivery Fee */}
+              {pricing.deliveryFeeAfterDiscount > 0 && (
+                <View style={dynamicStyles.priceRow}>
+                  <Text style={dynamicStyles.priceLabel}>Final Delivery Fee</Text>
+                  <Text style={dynamicStyles.priceValue}>₹{pricing.deliveryFeeAfterDiscount}</Text>
+                </View>
+              )}
+              {pricing.deliveryFeeAfterDiscount === 0 && pricing.deliveryFee > 0 && (
+                <View style={dynamicStyles.priceRow}>
+                  <Text style={dynamicStyles.priceLabel}>Delivery Fee</Text>
+                  <Text style={[dynamicStyles.priceValue, { color: colors.success }]}>FREE</Text>
+                </View>
+              )}
+              
+              {/* GST on Delivery */}
+              {pricing.gstOnDelivery > 0 && (
+                <View style={dynamicStyles.priceRow}>
+                  <Text style={dynamicStyles.priceLabel}>GST on Delivery (5%)</Text>
+                  <Text style={dynamicStyles.priceValue}>₹{pricing.gstOnDelivery.toFixed(0)}</Text>
+                </View>
+              )}
+              
+              {/* Subscription Discount */}
+              {items.some(item => item.pricing.discount > 0) && (
+                <View style={dynamicStyles.priceRow}>
+                  <Text style={dynamicStyles.priceLabel}>Subscription Discount</Text>
+                  <Text style={dynamicStyles.discountValue}>
+                    -₹{items.reduce((total, item) => total + item.pricing.discountAmount, 0).toFixed(0)}
+                  </Text>
+                </View>
+              )}
+              
+              {/* Rewards Applied */}
               {appliedRewards > 0 && (
                 <View style={dynamicStyles.priceRow}>
                   <Text style={dynamicStyles.priceLabel}>Rewards Applied</Text>
                   <Text style={dynamicStyles.discountValue}>-₹{appliedRewards}</Text>
                 </View>
               )}
+              
+              {/* Wallet Balance Used */}
+              {pricing.walletDiscount > 0 && (
+                <View style={dynamicStyles.priceRow}>
+                  <Text style={dynamicStyles.priceLabel}>Wallet Balance Used</Text>
+                  <Text style={dynamicStyles.discountValue}>-₹{pricing.walletDiscount.toFixed(0)}</Text>
+                </View>
+              )}
+              
               <View style={[dynamicStyles.priceRow, dynamicStyles.totalRow]}>
-                <Text style={dynamicStyles.totalLabel}>Total</Text>
-                <Text style={dynamicStyles.totalValue}>₹{pricing.total}</Text>
+                <Text style={dynamicStyles.totalLabel}>Total Amount</Text>
+                <Text style={dynamicStyles.totalValue}>₹{pricing.total.toFixed(0)}</Text>
+              </View>
+              
+              {/* Tax Information */}
+              <View style={dynamicStyles.taxInfo}>
+                <Text style={dynamicStyles.taxInfoText}>
+                  * Includes ₹{pricing.totalGst.toFixed(0)} GST (5% on products + delivery)
+                </Text>
               </View>
             </View>
           </View>
@@ -538,7 +742,7 @@ export default function CheckoutScreen() {
               <Truck size={20} color="#FFFFFF" />
             )}
             <Text style={dynamicStyles.placeOrderText}>
-              {processingPayment ? 'Processing...' : `Place Order - ₹${pricing.total}`}
+              {processingPayment ? 'Processing...' : `Place Order - ₹${pricing.total.toFixed(0)}`}
             </Text>
           </TouchableOpacity>
         </View>
@@ -560,7 +764,7 @@ const createStyles = (colors: any, isDarkMode: boolean) => StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 20,
-    paddingTop: 40,
+    paddingTop: 20,
     paddingBottom: 16,
     backgroundColor: colors.surface,
     borderBottomWidth: 1,
@@ -596,6 +800,9 @@ const createStyles = (colors: any, isDarkMode: boolean) => StyleSheet.create({
     backgroundColor: colors.input,
     borderRadius: 12,
   },
+  orderCardMargin: {
+    marginTop: 12,
+  },
   productImage: {
     width: 60,
     height: 60,
@@ -621,6 +828,20 @@ const createStyles = (colors: any, isDarkMode: boolean) => StyleSheet.create({
     fontWeight: '700',
     color: colors.secondary,
     marginTop: 4,
+  },
+  freeDeliveryBanner: {
+    backgroundColor: isDarkMode ? colors.border : '#EBF8FF',
+    padding: 12,
+    borderRadius: 8,
+    marginBottom: 16,
+    borderLeftWidth: 4,
+    borderLeftColor: colors.primary,
+  },
+  freeDeliveryText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.primary,
+    textAlign: 'center',
   },
   addressCard: {
     flexDirection: 'row',
@@ -735,6 +956,100 @@ const createStyles = (colors: any, isDarkMode: boolean) => StyleSheet.create({
     color: colors.accent,
     fontWeight: '600',
   },
+  rewardsTitle: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: colors.text,
+  },
+  walletSection: {
+    marginBottom: 20,
+  },
+  walletHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    padding: 16,
+    backgroundColor: colors.input,
+    borderRadius: 12,
+    marginBottom: 12,
+  },
+  walletInfo: {
+    flex: 1,
+  },
+  walletLabel: {
+    fontSize: 14,
+    color: colors.textSecondary,
+    marginBottom: 4,
+  },
+  walletAmount: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: colors.secondary,
+  },
+  walletToggle: {
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    backgroundColor: colors.border,
+    borderRadius: 20,
+  },
+  walletToggleActive: {
+    backgroundColor: colors.primary,
+  },
+  walletToggleText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.text,
+  },
+  walletToggleTextActive: {
+    color: '#FFFFFF',
+  },
+  walletAmountSection: {
+    padding: 16,
+    backgroundColor: colors.input,
+    borderRadius: 12,
+  },
+  walletAmountLabel: {
+    fontSize: 14,
+    color: colors.textSecondary,
+    marginBottom: 8,
+  },
+  walletAmountInput: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderRadius: 8,
+    padding: 12,
+    marginBottom: 12,
+  },
+  walletAmountSymbol: {
+    fontSize: 18,
+    fontWeight: '600',
+    color: colors.text,
+    marginRight: 4,
+  },
+  walletAmountValue: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: colors.secondary,
+    flex: 1,
+  },
+  walletAmountButtons: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  walletAmountButton: {
+    flex: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    backgroundColor: colors.primary,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  walletAmountButtonText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#FFFFFF',
+  },
   rewardsContainer: {
     gap: 12,
   },
@@ -802,6 +1117,17 @@ const createStyles = (colors: any, isDarkMode: boolean) => StyleSheet.create({
     fontWeight: '700',
     color: colors.secondary,
   },
+  taxInfo: {
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+  },
+  taxInfoText: {
+    fontSize: 12,
+    color: colors.textSecondary,
+    fontStyle: 'italic',
+  },
   securityNotice: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -840,5 +1166,27 @@ const createStyles = (colors: any, isDarkMode: boolean) => StyleSheet.create({
     fontSize: 18,
     fontWeight: '600',
     color: '#FFFFFF',
+  },
+  orderPriceContainer: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    marginTop: 4,
+  },
+  originalOrderPrice: {
+    fontSize: 14,
+    color: colors.textSecondary,
+    textDecorationLine: 'line-through',
+    marginRight: 8,
+  },
+  finalOrderPrice: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: colors.secondary,
+  },
+  orderSavingsText: {
+    fontSize: 14,
+    color: colors.success,
+    fontWeight: '600',
+    marginLeft: 8,
   },
 });

@@ -14,7 +14,7 @@ import {
 import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { Mail, Lock, Eye, EyeOff, User, Phone, ArrowLeft } from 'lucide-react-native';
-import { useAuth } from '@/hooks/useAuth';
+import { useAuth } from '@/contexts/AuthContext';
 
 export default function SignupScreen() {
   const [formData, setFormData] = useState({
@@ -27,7 +27,7 @@ export default function SignupScreen() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [loading, setLoading] = useState(false);
-  const { signUp, signInWithGoogle } = useAuth();
+  const { signUp } = useAuth();
 
   const updateFormData = (field: string, value: string) => {
     setFormData(prev => ({ ...prev, [field]: value }));
@@ -92,22 +92,6 @@ export default function SignupScreen() {
     }
   };
 
-  const handleGoogleSignup = async () => {
-    setLoading(true);
-    try {
-      await signInWithGoogle();
-      Alert.alert(
-        'Welcome to Govupalu!',
-        'Your account has been created successfully. You\'ve received 200 bonus points.',
-        [{ text: 'Continue', onPress: () => router.replace('/(tabs)') }]
-      );
-    } catch (error: any) {
-      Alert.alert('Google Sign-Up Not Available', 'Google sign-up is not available in this environment. Please use email signup instead.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const navigateToLogin = () => {
     router.push('/auth/login');
   };
@@ -119,30 +103,32 @@ export default function SignupScreen() {
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         style={styles.keyboardView}
       >
-        <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+        <ScrollView contentContainerStyle={styles.scrollContent}>
           {/* Header */}
           <View style={styles.header}>
-            <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
-              <ArrowLeft size={24} color="#111827" />
+            <TouchableOpacity 
+              style={styles.backButton}
+              onPress={() => router.back()}
+            >
+              <ArrowLeft size={24} color="#333" />
             </TouchableOpacity>
-            <Text style={styles.title}>Create Account</Text>
-            <Text style={styles.subtitle}>Join Govupalu and get 200 bonus points!</Text>
+            <Text style={styles.headerTitle}>Create Account</Text>
+            <Text style={styles.headerSubtitle}>Join Govupalu today</Text>
           </View>
 
-          {/* Signup Form */}
+          {/* Form */}
           <View style={styles.form}>
             {/* Name Input */}
             <View style={styles.inputContainer}>
               <Text style={styles.inputLabel}>Full Name</Text>
               <View style={styles.inputWrapper}>
-                <User size={20} color="#6B7280" style={styles.inputIcon} />
+                <User size={20} color="#666" />
                 <TextInput
                   style={styles.input}
                   placeholder="Enter your full name"
                   value={formData.name}
                   onChangeText={(value) => updateFormData('name', value)}
-                  autoCapitalize="words"
-                  placeholderTextColor="#9CA3AF"
+                  placeholderTextColor="#999"
                 />
               </View>
             </View>
@@ -151,7 +137,7 @@ export default function SignupScreen() {
             <View style={styles.inputContainer}>
               <Text style={styles.inputLabel}>Email Address</Text>
               <View style={styles.inputWrapper}>
-                <Mail size={20} color="#6B7280" style={styles.inputIcon} />
+                <Mail size={20} color="#666" />
                 <TextInput
                   style={styles.input}
                   placeholder="Enter your email"
@@ -160,7 +146,7 @@ export default function SignupScreen() {
                   keyboardType="email-address"
                   autoCapitalize="none"
                   autoCorrect={false}
-                  placeholderTextColor="#9CA3AF"
+                  placeholderTextColor="#999"
                 />
               </View>
             </View>
@@ -169,14 +155,14 @@ export default function SignupScreen() {
             <View style={styles.inputContainer}>
               <Text style={styles.inputLabel}>Phone Number</Text>
               <View style={styles.inputWrapper}>
-                <Phone size={20} color="#6B7280" style={styles.inputIcon} />
+                <Phone size={20} color="#666" />
                 <TextInput
                   style={styles.input}
                   placeholder="Enter your phone number"
                   value={formData.phone}
                   onChangeText={(value) => updateFormData('phone', value)}
                   keyboardType="phone-pad"
-                  placeholderTextColor="#9CA3AF"
+                  placeholderTextColor="#999"
                 />
               </View>
             </View>
@@ -185,24 +171,22 @@ export default function SignupScreen() {
             <View style={styles.inputContainer}>
               <Text style={styles.inputLabel}>Password</Text>
               <View style={styles.inputWrapper}>
-                <Lock size={20} color="#6B7280" style={styles.inputIcon} />
+                <Lock size={20} color="#666" />
                 <TextInput
                   style={styles.input}
                   placeholder="Create a password"
                   value={formData.password}
                   onChangeText={(value) => updateFormData('password', value)}
                   secureTextEntry={!showPassword}
-                  placeholderTextColor="#9CA3AF"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  placeholderTextColor="#999"
                 />
                 <TouchableOpacity
-                  onPress={() => setShowPassword(!showPassword)}
                   style={styles.eyeButton}
+                  onPress={() => setShowPassword(!showPassword)}
                 >
-                  {showPassword ? (
-                    <EyeOff size={20} color="#6B7280" />
-                  ) : (
-                    <Eye size={20} color="#6B7280" />
-                  )}
+                  {showPassword ? <EyeOff size={20} color="#666" /> : <Eye size={20} color="#666" />}
                 </TouchableOpacity>
               </View>
             </View>
@@ -211,34 +195,25 @@ export default function SignupScreen() {
             <View style={styles.inputContainer}>
               <Text style={styles.inputLabel}>Confirm Password</Text>
               <View style={styles.inputWrapper}>
-                <Lock size={20} color="#6B7280" style={styles.inputIcon} />
+                <Lock size={20} color="#666" />
                 <TextInput
                   style={styles.input}
                   placeholder="Confirm your password"
                   value={formData.confirmPassword}
                   onChangeText={(value) => updateFormData('confirmPassword', value)}
                   secureTextEntry={!showConfirmPassword}
-                  placeholderTextColor="#9CA3AF"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  placeholderTextColor="#999"
                 />
                 <TouchableOpacity
-                  onPress={() => setShowConfirmPassword(!showConfirmPassword)}
                   style={styles.eyeButton}
+                  onPress={() => setShowConfirmPassword(!showConfirmPassword)}
                 >
-                  {showConfirmPassword ? (
-                    <EyeOff size={20} color="#6B7280" />
-                  ) : (
-                    <Eye size={20} color="#6B7280" />
-                  )}
+                  {showConfirmPassword ? <EyeOff size={20} color="#666" /> : <Eye size={20} color="#666" />}
                 </TouchableOpacity>
               </View>
             </View>
-
-            {/* Terms and Conditions */}
-            <Text style={styles.termsText}>
-              By creating an account, you agree to our{' '}
-              <Text style={styles.termsLink}>Terms of Service</Text> and{' '}
-              <Text style={styles.termsLink}>Privacy Policy</Text>
-            </Text>
 
             {/* Signup Button */}
             <TouchableOpacity
@@ -249,23 +224,6 @@ export default function SignupScreen() {
               <Text style={styles.signupButtonText}>
                 {loading ? 'Creating Account...' : 'Create Account'}
               </Text>
-            </TouchableOpacity>
-
-            {/* Divider */}
-            <View style={styles.divider}>
-              <View style={styles.dividerLine} />
-              <Text style={styles.dividerText}>or continue with</Text>
-              <View style={styles.dividerLine} />
-            </View>
-
-            {/* Google Signup Button */}
-            <TouchableOpacity
-              style={[styles.googleButton, loading && styles.googleButtonDisabled]}
-              onPress={handleGoogleSignup}
-              disabled={loading}
-            >
-              <Text style={styles.googleIcon}>G</Text>
-              <Text style={styles.googleButtonText}>Continue with Google</Text>
             </TouchableOpacity>
 
             {/* Login Link */}
@@ -305,13 +263,13 @@ const styles = StyleSheet.create({
     top: 40,
     padding: 8,
   },
-  title: {
+  headerTitle: {
     fontSize: 32,
     fontWeight: '700',
     color: '#111827',
     marginBottom: 8,
   },
-  subtitle: {
+  headerSubtitle: {
     fontSize: 16,
     color: '#6B7280',
     textAlign: 'center',

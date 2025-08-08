@@ -12,13 +12,17 @@ import {
   Alert,
 } from 'react-native';
 import { router } from 'expo-router';
-import { Search, Star, Plus } from 'lucide-react-native';
+import { Search, Star, Plus, ShoppingCart } from 'lucide-react-native';
 import { StatusBar } from 'expo-status-bar';
 import { productsService, Product } from '@/services/productsService';
 import { useApp } from '@/contexts/AppContext';
+import { useCart } from '@/contexts/CartContext';
+import { useAuth } from '@/contexts/AuthContext';
 
 export default function ProductsScreen() {
   const { t, colors, isDarkMode } = useApp();
+  const { getCartCount, addToCart } = useCart();
+  const { user } = useAuth();
   const [searchQuery, setSearchQuery] = useState('');
   const [products, setProducts] = useState<Product[]>([]);
   const [filteredProducts, setFilteredProducts] = useState<Product[]>([]);
@@ -76,6 +80,39 @@ export default function ProductsScreen() {
     router.push(`/product/${product.id}`);
   };
 
+  const handleQuickAddToCart = (product: Product) => {
+    if (!user) {
+      Alert.alert('Login Required', 'Please login to add items to cart');
+      return;
+    }
+
+    // Create a cart item for one-time order
+    const cartItem = {
+      id: `${product.id}-${Date.now()}`, // Unique ID
+      product: product,
+      orderType: 'one-time' as const,
+      volume: product.volume,
+      quantity: 1,
+      pricing: {
+        pricePerUnit: product.price,
+        totalPrice: product.price,
+        discount: 0,
+        finalPrice: product.price,
+        deliveries: 1,
+      },
+    };
+
+    addToCart(cartItem);
+    Alert.alert(
+      'Added to Cart!', 
+      `${product.name} has been added to your cart.`,
+      [
+        { text: 'Continue Shopping', style: 'cancel' },
+        { text: 'Go to Checkout', onPress: () => router.push('/checkout') }
+      ]
+    );
+  };
+
   const clearSearch = () => {
     setSearchQuery('');
   };
@@ -112,8 +149,21 @@ export default function ProductsScreen() {
       <SafeAreaView style={dynamicStyles.safeArea}>
         {/* Header */}
         <View style={dynamicStyles.header}>
-          <Text style={dynamicStyles.title}>{t('products')}</Text>
-          <Text style={dynamicStyles.subtitle}>{t('chooseFavoriteMilk')}</Text>
+          <View style={dynamicStyles.headerLeft}>
+            <Text style={dynamicStyles.title}>{t('products')}</Text>
+            <Text style={dynamicStyles.subtitle}>{t('chooseFavoriteMilk')}</Text>
+          </View>
+          <TouchableOpacity 
+            style={dynamicStyles.cartButton}
+            onPress={() => router.push('/cart')}
+          >
+            <ShoppingCart size={24} color={colors.text} />
+            {getCartCount() > 0 && (
+              <View style={dynamicStyles.cartBadge}>
+                <Text style={dynamicStyles.cartBadgeText}>{getCartCount()}</Text>
+              </View>
+            )}
+          </TouchableOpacity>
         </View>
 
         {/* Search Bar */}
@@ -243,19 +293,28 @@ export default function ProductsScreen() {
                         <Text style={dynamicStyles.stockCount}>Stock: {product.stock}</Text>
                       </View>
                       
-                      <TouchableOpacity 
-                        style={[
-                          dynamicStyles.addButton,
-                          product.stock === 0 && dynamicStyles.addButtonDisabled
-                        ]}
-                        onPress={() => handleProductPress(product)}
-                        disabled={product.stock === 0}
-                      >
-                        <Plus size={16} color="#FFFFFF" />
-                        <Text style={dynamicStyles.addButtonText}>
-                          {product.stock === 0 ? t('outOfStock') : t('add')}
-                        </Text>
-                      </TouchableOpacity>
+                      <View style={dynamicStyles.productActions}>
+                        <TouchableOpacity 
+                          style={[
+                            dynamicStyles.addButton,
+                            product.stock === 0 && dynamicStyles.addButtonDisabled
+                          ]}
+                          onPress={() => handleQuickAddToCart(product)}
+                          disabled={product.stock === 0}
+                        >
+                          <Plus size={16} color="#FFFFFF" />
+                          <Text style={dynamicStyles.addButtonText}>
+                            {product.stock === 0 ? t('outOfStock') : 'Quick Order'}
+                          </Text>
+                        </TouchableOpacity>
+                        
+                        <TouchableOpacity 
+                          style={dynamicStyles.viewDetailsButton}
+                          onPress={() => handleProductPress(product)}
+                        >
+                          <Text style={dynamicStyles.viewDetailsText}>Details</Text>
+                        </TouchableOpacity>
+                      </View>
                     </View>
 
                     {/* Sales info */}
@@ -296,6 +355,12 @@ const createStyles = (colors: any, isDarkMode: boolean) => StyleSheet.create({
     paddingHorizontal: 20,
     paddingTop: 40,
     paddingBottom: 16,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  headerLeft: {
+    flex: 1,
   },
   title: {
     fontSize: 28,
@@ -306,6 +371,28 @@ const createStyles = (colors: any, isDarkMode: boolean) => StyleSheet.create({
   subtitle: {
     fontSize: 16,
     color: colors.textSecondary,
+  },
+  cartButton: {
+    position: 'relative',
+    padding: 12,
+    backgroundColor: colors.input,
+    borderRadius: 12,
+  },
+  cartBadge: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    backgroundColor: colors.error,
+    borderRadius: 10,
+    width: 20,
+    height: 20,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  cartBadgeText: {
+    fontSize: 12,
+    color: '#FFFFFF',
+    fontWeight: '700',
   },
   searchContainer: {
     backgroundColor: colors.surface,
@@ -512,9 +599,8 @@ const createStyles = (colors: any, isDarkMode: boolean) => StyleSheet.create({
     fontWeight: '500',
   },
   productFooter: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+    flexDirection: 'column',
+    gap: 12,
     marginBottom: 8,
   },
   priceContainer: {
@@ -535,6 +621,10 @@ const createStyles = (colors: any, isDarkMode: boolean) => StyleSheet.create({
     color: colors.textMuted,
     marginTop: 2,
   },
+  productActions: {
+    flexDirection: 'row',
+    gap: 8,
+  },
   addButton: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -543,12 +633,27 @@ const createStyles = (colors: any, isDarkMode: boolean) => StyleSheet.create({
     paddingVertical: 10,
     borderRadius: 20,
     gap: 6,
+    flex: 1,
   },
   addButtonDisabled: {
     backgroundColor: colors.textMuted,
   },
   addButtonText: {
     color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  viewDetailsButton: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.input,
+    alignItems: 'center',
+  },
+  viewDetailsText: {
+    color: colors.text,
     fontSize: 14,
     fontWeight: '600',
   },

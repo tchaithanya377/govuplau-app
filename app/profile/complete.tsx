@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -8,70 +8,120 @@ import {
   SafeAreaView,
   TextInput,
   Alert,
-  Image,
+  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
 import { router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { User, Phone, Calendar, Briefcase, Clock, CircleCheck as CheckCircle, Camera } from 'lucide-react-native';
-import { useAuth } from '@/hooks/useAuth';
+import { MapPin, Navigation, CheckCircle, ArrowLeft } from 'lucide-react-native';
+import { useAuth } from '@/contexts/AuthContext';
 import { authService } from '@/services/authService';
 import { useApp } from '@/contexts/AppContext';
+import * as Location from 'expo-location';
 
 export default function CompleteProfileScreen() {
   const { user, userProfile, refreshUserProfile } = useAuth();
   const { t, colors, isDarkMode } = useApp();
   const [loading, setLoading] = useState(false);
-  const [currentStep, setCurrentStep] = useState(1);
-  const [formData, setFormData] = useState({
-    name: userProfile?.name || '',
-    phone: userProfile?.phone || '',
-    dateOfBirth: '',
-    gender: '',
-    occupation: '',
-    preferredDeliveryTime: 'morning',
-  });
+  const [detectingLocation, setDetectingLocation] = useState(false);
+  const [address, setAddress] = useState('');
+  const [currentLocation, setCurrentLocation] = useState<{
+    latitude: number;
+    longitude: number;
+    address: string;
+  } | null>(null);
 
-  const totalSteps = 3;
+  useEffect(() => {
+    // Request location permissions and get current location on component mount
+    requestLocationPermission();
+  }, []);
 
-  const updateFormData = (field: string, value: string) => {
-    setFormData(prev => ({ ...prev, [field]: value }));
+  const requestLocationPermission = async () => {
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status === 'granted') {
+        getCurrentLocation();
+      } else {
+        Alert.alert(
+          'Location Permission Required',
+          'Please enable location access to automatically detect your delivery address.',
+          [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Settings', onPress: () => Location.requestForegroundPermissionsAsync() }
+          ]
+        );
+      }
+    } catch (error) {
+      console.error('Error requesting location permission:', error);
+    }
   };
 
-  const handleNext = () => {
-    if (currentStep === 1) {
-      if (!formData.name.trim()) {
-        Alert.alert('Required', 'Please enter your full name');
-        return;
-      }
-      if (!formData.phone.trim()) {
-        Alert.alert('Required', 'Please enter your phone number');
-        return;
-      }
-    }
+  const getCurrentLocation = async () => {
+    try {
+      setDetectingLocation(true);
+      const location = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.High,
+      });
 
-    if (currentStep < totalSteps) {
-      setCurrentStep(currentStep + 1);
+      const { latitude, longitude } = location.coords;
+      
+      // Reverse geocode to get address
+      const addressResponse = await Location.reverseGeocodeAsync({
+        latitude,
+        longitude,
+      });
+
+      if (addressResponse.length > 0) {
+        const addressData = addressResponse[0];
+        const formattedAddress = [
+          addressData.street,
+          addressData.district,
+          addressData.city,
+          addressData.region,
+        ].filter(Boolean).join(', ');
+
+        setCurrentLocation({
+          latitude,
+          longitude,
+          address: formattedAddress,
+        });
+        setAddress(formattedAddress);
+      }
+    } catch (error) {
+      console.error('Error getting current location:', error);
+      Alert.alert('Location Error', 'Unable to detect your current location. Please enter your address manually.');
+    } finally {
+      setDetectingLocation(false);
+    }
+  };
+
+  const handleUseCurrentLocation = () => {
+    if (currentLocation) {
+      setAddress(currentLocation.address);
     } else {
-      handleComplete();
-    }
-  };
-
-  const handleBack = () => {
-    if (currentStep > 1) {
-      setCurrentStep(currentStep - 1);
+      getCurrentLocation();
     }
   };
 
   const handleComplete = async () => {
     if (!user) return;
 
+    if (!address.trim()) {
+      Alert.alert('Required', 'Please enter your delivery address');
+      return;
+    }
+
     setLoading(true);
     try {
-      const updates = {
-        ...formData,
+      const updates: any = {
         profileCompleted: true,
+        addresses: [{
+          id: 'default',
+          label: 'Home',
+          address: address.trim(),
+          isDefault: true,
+        }],
       };
 
       await authService.updateUserProfile(user.uid, updates);
@@ -90,235 +140,112 @@ export default function CompleteProfileScreen() {
     }
   };
 
-  const handleGenderSelect = () => {
-    Alert.alert(
-      'Select Gender',
-      'Choose your gender',
-      [
-        { text: 'Male', onPress: () => updateFormData('gender', 'male') },
-        { text: 'Female', onPress: () => updateFormData('gender', 'female') },
-        { text: 'Other', onPress: () => updateFormData('gender', 'other') },
-        { text: 'Cancel', style: 'cancel' },
-      ]
-    );
-  };
-
-  const handleDeliveryTimeSelect = () => {
-    Alert.alert(
-      'Preferred Delivery Time',
-      'When would you prefer your deliveries?',
-      [
-        { text: 'Morning (6-10 AM)', onPress: () => updateFormData('preferredDeliveryTime', 'morning') },
-        { text: 'Evening (5-8 PM)', onPress: () => updateFormData('preferredDeliveryTime', 'evening') },
-        { text: 'Cancel', style: 'cancel' },
-      ]
-    );
-  };
-
-  const getGenderDisplayText = () => {
-    switch (formData.gender) {
-      case 'male': return 'Male';
-      case 'female': return 'Female';
-      case 'other': return 'Other';
-      default: return 'Select Gender';
-    }
-  };
-
-  const getDeliveryTimeDisplayText = () => {
-    switch (formData.preferredDeliveryTime) {
-      case 'morning': return 'Morning (6-10 AM)';
-      case 'evening': return 'Evening (5-8 PM)';
-      default: return 'Select Time';
-    }
-  };
-
   const dynamicStyles = createStyles(colors, isDarkMode);
 
-  const renderStep = () => {
-    switch (currentStep) {
-      case 1:
-        return (
-          <View style={dynamicStyles.stepContent}>
-            <Text style={dynamicStyles.stepTitle}>Basic Information</Text>
-            <Text style={dynamicStyles.stepDescription}>
-              Let's start with your basic details
-            </Text>
-
-            <View style={dynamicStyles.inputContainer}>
-              <Text style={dynamicStyles.inputLabel}>Full Name *</Text>
-              <View style={dynamicStyles.inputWrapper}>
-                <User size={20} color={colors.textSecondary} />
-                <TextInput
-                  style={dynamicStyles.input}
-                  placeholder="Enter your full name"
-                  value={formData.name}
-                  onChangeText={(value) => updateFormData('name', value)}
-                  placeholderTextColor={colors.placeholder}
-                />
-              </View>
-            </View>
-
-            <View style={dynamicStyles.inputContainer}>
-              <Text style={dynamicStyles.inputLabel}>Phone Number *</Text>
-              <View style={dynamicStyles.inputWrapper}>
-                <Phone size={20} color={colors.textSecondary} />
-                <TextInput
-                  style={dynamicStyles.input}
-                  placeholder="Enter your phone number"
-                  value={formData.phone}
-                  onChangeText={(value) => updateFormData('phone', value)}
-                  keyboardType="phone-pad"
-                  placeholderTextColor={colors.placeholder}
-                />
-              </View>
-            </View>
-          </View>
-        );
-
-      case 2:
-        return (
-          <View style={dynamicStyles.stepContent}>
-            <Text style={dynamicStyles.stepTitle}>Personal Details</Text>
-            <Text style={dynamicStyles.stepDescription}>
-              Help us personalize your experience
-            </Text>
-
-            <View style={dynamicStyles.inputContainer}>
-              <Text style={dynamicStyles.inputLabel}>Date of Birth</Text>
-              <View style={dynamicStyles.inputWrapper}>
-                <Calendar size={20} color={colors.textSecondary} />
-                <TextInput
-                  style={dynamicStyles.input}
-                  placeholder="DD/MM/YYYY"
-                  value={formData.dateOfBirth}
-                  onChangeText={(value) => updateFormData('dateOfBirth', value)}
-                  placeholderTextColor={colors.placeholder}
-                />
-              </View>
-            </View>
-
-            <View style={dynamicStyles.inputContainer}>
-              <Text style={dynamicStyles.inputLabel}>Gender</Text>
-              <TouchableOpacity style={dynamicStyles.selectButton} onPress={handleGenderSelect}>
-                <User size={20} color={colors.textSecondary} />
-                <Text style={[
-                  dynamicStyles.selectButtonText,
-                  formData.gender ? dynamicStyles.selectButtonTextSelected : {}
-                ]}>
-                  {getGenderDisplayText()}
-                </Text>
-              </TouchableOpacity>
-            </View>
-
-            <View style={dynamicStyles.inputContainer}>
-              <Text style={dynamicStyles.inputLabel}>Occupation</Text>
-              <View style={dynamicStyles.inputWrapper}>
-                <Briefcase size={20} color={colors.textSecondary} />
-                <TextInput
-                  style={dynamicStyles.input}
-                  placeholder="Enter your occupation"
-                  value={formData.occupation}
-                  onChangeText={(value) => updateFormData('occupation', value)}
-                  placeholderTextColor={colors.placeholder}
-                />
-              </View>
-            </View>
-          </View>
-        );
-
-      case 3:
-        return (
-          <View style={dynamicStyles.stepContent}>
-            <Text style={dynamicStyles.stepTitle}>Delivery Preferences</Text>
-            <Text style={dynamicStyles.stepDescription}>
-              Set your delivery preferences
-            </Text>
-
-            <View style={dynamicStyles.inputContainer}>
-              <Text style={dynamicStyles.inputLabel}>Preferred Delivery Time</Text>
-              <TouchableOpacity style={dynamicStyles.selectButton} onPress={handleDeliveryTimeSelect}>
-                <Clock size={20} color={colors.textSecondary} />
-                <Text style={[
-                  dynamicStyles.selectButtonText,
-                  dynamicStyles.selectButtonTextSelected
-                ]}>
-                  {getDeliveryTimeDisplayText()}
-                </Text>
-              </TouchableOpacity>
-            </View>
-
-            <View style={dynamicStyles.completionMessage}>
-              <CheckCircle size={48} color={colors.success} />
-              <Text style={dynamicStyles.completionTitle}>Almost Done!</Text>
-              <Text style={dynamicStyles.completionDescription}>
-                Complete your profile to start ordering fresh milk delivered to your doorstep.
-              </Text>
-            </View>
-          </View>
-        );
-
-      default:
-        return null;
-    }
-  };
-
   return (
-    <View style={dynamicStyles.container}>
+    <SafeAreaView style={dynamicStyles.container}>
       <StatusBar style={isDarkMode ? "light" : "dark"} />
-      <SafeAreaView style={dynamicStyles.safeArea}>
-        <KeyboardAvoidingView 
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-          style={dynamicStyles.keyboardView}
-        >
+      <KeyboardAvoidingView 
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        style={dynamicStyles.keyboardView}
+      >
+        <ScrollView contentContainerStyle={dynamicStyles.scrollContent}>
           {/* Header */}
           <View style={dynamicStyles.header}>
+            <TouchableOpacity 
+              style={dynamicStyles.backButton}
+              onPress={() => router.back()}
+            >
+              <ArrowLeft size={24} color={colors.text} />
+            </TouchableOpacity>
             <Text style={dynamicStyles.headerTitle}>Complete Your Profile</Text>
-            <Text style={dynamicStyles.headerSubtitle}>
-              Step {currentStep} of {totalSteps}
-            </Text>
+            <Text style={dynamicStyles.headerSubtitle}>Add your delivery address to get started</Text>
           </View>
 
-          {/* Progress Bar */}
-          <View style={dynamicStyles.progressContainer}>
-            <View style={dynamicStyles.progressBar}>
-              <View 
-                style={[
-                  dynamicStyles.progressFill, 
-                  { width: `${(currentStep / totalSteps) * 100}%` }
-                ]} 
-              />
+          {/* Address Section */}
+          <View style={dynamicStyles.addressSection}>
+            <View style={dynamicStyles.sectionHeader}>
+              <MapPin size={24} color={colors.primary} />
+              <Text style={dynamicStyles.sectionTitle}>Delivery Address</Text>
+            </View>
+
+            {/* Current Location Button */}
+            <TouchableOpacity
+              style={dynamicStyles.locationButton}
+              onPress={handleUseCurrentLocation}
+              disabled={detectingLocation}
+            >
+              {detectingLocation ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : (
+                <Navigation size={20} color={colors.primary} />
+              )}
+              <Text style={dynamicStyles.locationButtonText}>
+                {detectingLocation ? 'Detecting Location...' : 'Use Current Location'}
+              </Text>
+            </TouchableOpacity>
+
+            {/* Address Input */}
+            <View style={dynamicStyles.inputContainer}>
+              <Text style={dynamicStyles.inputLabel}>Full Address *</Text>
+              <View style={dynamicStyles.inputWrapper}>
+                <MapPin size={20} color={colors.textSecondary} />
+                <TextInput
+                  style={[dynamicStyles.input, { height: 100, textAlignVertical: 'top' }]}
+                  placeholder="Enter your complete delivery address"
+                  value={address}
+                  onChangeText={setAddress}
+                  placeholderTextColor={colors.placeholder}
+                  multiline
+                  numberOfLines={4}
+                />
+              </View>
+            </View>
+
+            {/* Address Preview */}
+            {currentLocation && (
+              <View style={dynamicStyles.locationPreview}>
+                <View style={dynamicStyles.locationPreviewHeader}>
+                  <CheckCircle size={16} color={colors.success} />
+                  <Text style={dynamicStyles.locationPreviewTitle}>Current Location Detected</Text>
+                </View>
+                <Text style={dynamicStyles.locationPreviewText}>
+                  {currentLocation.address}
+                </Text>
+                <Text style={dynamicStyles.locationPreviewCoords}>
+                  {currentLocation.latitude.toFixed(6)}, {currentLocation.longitude.toFixed(6)}
+                </Text>
+              </View>
+            )}
+
+            {/* Instructions */}
+            <View style={dynamicStyles.instructionsContainer}>
+              <Text style={dynamicStyles.instructionsTitle}>Why do we need your address?</Text>
+              <Text style={dynamicStyles.instructionsText}>
+                We need your delivery address to ensure fresh milk reaches you at the right location and time. Your address helps us:
+              </Text>
+              <View style={dynamicStyles.benefitsList}>
+                <Text style={dynamicStyles.benefitItem}>• Calculate accurate delivery times</Text>
+                <Text style={dynamicStyles.benefitItem}>• Provide real-time delivery tracking</Text>
+                <Text style={dynamicStyles.benefitItem}>• Ensure timely and fresh deliveries</Text>
+                <Text style={dynamicStyles.benefitItem}>• Offer location-based services</Text>
+              </View>
             </View>
           </View>
 
-          <ScrollView style={dynamicStyles.content} showsVerticalScrollIndicator={false}>
-            {renderStep()}
-          </ScrollView>
-
-          {/* Navigation Buttons */}
-          <View style={dynamicStyles.navigationContainer}>
-            {currentStep > 1 && (
-              <TouchableOpacity style={dynamicStyles.backButton} onPress={handleBack}>
-                <Text style={dynamicStyles.backButtonText}>Back</Text>
-              </TouchableOpacity>
-            )}
-            
-            <TouchableOpacity 
-              style={[
-                dynamicStyles.nextButton, 
-                currentStep === 1 ? dynamicStyles.nextButtonFull : {},
-                loading && dynamicStyles.nextButtonDisabled
-              ]}
-              onPress={handleNext}
-              disabled={loading}
-            >
-              <Text style={dynamicStyles.nextButtonText}>
-                {loading ? 'Saving...' : currentStep === totalSteps ? 'Complete Profile' : 'Next'}
-              </Text>
-            </TouchableOpacity>
-          </View>
-        </KeyboardAvoidingView>
-      </SafeAreaView>
-    </View>
+          {/* Complete Button */}
+          <TouchableOpacity
+            style={[dynamicStyles.completeButton, loading && dynamicStyles.completeButtonDisabled]}
+            onPress={handleComplete}
+            disabled={loading}
+          >
+            <Text style={dynamicStyles.completeButtonText}>
+              {loading ? 'Completing Profile...' : 'Complete Profile'}
+            </Text>
+          </TouchableOpacity>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 
@@ -340,16 +267,25 @@ const createStyles = (colors: any, isDarkMode: boolean) => StyleSheet.create({
     backgroundColor: colors.surface,
     borderBottomWidth: 1,
     borderBottomColor: colors.border,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  backButton: {
+    padding: 8,
   },
   headerTitle: {
     fontSize: 24,
     fontWeight: '700',
     color: colors.text,
     marginBottom: 4,
+    flex: 1,
+    textAlign: 'center',
   },
   headerSubtitle: {
     fontSize: 16,
     color: colors.textSecondary,
+    textAlign: 'center',
   },
   progressContainer: {
     paddingHorizontal: 20,
@@ -487,5 +423,118 @@ const createStyles = (colors: any, isDarkMode: boolean) => StyleSheet.create({
     fontSize: 16,
     fontWeight: '600',
     color: '#FFFFFF',
+  },
+  addressSection: {
+    paddingHorizontal: 20,
+    paddingTop: 20,
+    backgroundColor: colors.surface,
+    borderRadius: 16,
+    marginBottom: 20,
+    shadowColor: colors.shadow,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 16,
+  },
+  sectionTitle: {
+    fontSize: 20,
+    fontWeight: '700',
+    color: colors.text,
+    marginLeft: 12,
+  },
+  locationButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.input,
+    borderRadius: 12,
+    paddingVertical: 12,
+    marginBottom: 20,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  locationButtonText: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: colors.primary,
+    marginLeft: 10,
+  },
+  locationPreview: {
+    backgroundColor: colors.input,
+    borderRadius: 12,
+    padding: 16,
+    marginTop: 16,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  locationPreviewHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  locationPreviewTitle: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.text,
+    marginLeft: 8,
+  },
+  locationPreviewText: {
+    fontSize: 16,
+    color: colors.text,
+    marginBottom: 8,
+  },
+  locationPreviewCoords: {
+    fontSize: 12,
+    color: colors.textSecondary,
+    textAlign: 'right',
+  },
+  instructionsContainer: {
+    marginTop: 20,
+    paddingHorizontal: 10,
+  },
+  instructionsTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: colors.text,
+    marginBottom: 12,
+  },
+  instructionsText: {
+    fontSize: 14,
+    color: colors.textSecondary,
+    marginBottom: 16,
+    lineHeight: 22,
+  },
+  benefitsList: {
+    paddingLeft: 15,
+  },
+  benefitItem: {
+    fontSize: 14,
+    color: colors.textSecondary,
+    marginBottom: 8,
+  },
+  completeButton: {
+    backgroundColor: colors.primary,
+    borderRadius: 12,
+    height: 56,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginHorizontal: 20,
+    marginBottom: 20,
+  },
+  completeButtonDisabled: {
+    opacity: 0.6,
+  },
+  completeButtonText: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#FFFFFF',
+  },
+  scrollContent: {
+    flexGrow: 1,
   },
 });

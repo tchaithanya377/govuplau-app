@@ -7,7 +7,8 @@ import {
   query, 
   where, 
   orderBy,
-  Timestamp 
+  Timestamp,
+  setDoc
 } from 'firebase/firestore';
 import { db } from '@/config/firebase';
 
@@ -63,13 +64,26 @@ export const ordersService = {
     }
   },
 
+  // Create new order with custom ID (for online orders)
+  async createOrderWithId(orderId: string, orderData: Omit<Order, 'id'>): Promise<string> {
+    try {
+      const orderRef = doc(db, 'orders', orderId);
+      await setDoc(orderRef, {
+        ...orderData,
+        orderTime: Timestamp.fromDate(orderData.orderTime)
+      });
+      return orderId;
+    } catch (error) {
+      throw error;
+    }
+  },
+
   // Get user orders
   async getUserOrders(userId: string): Promise<Order[]> {
     try {
       const q = query(
         collection(db, 'orders'),
-        where('userId', '==', userId),
-        orderBy('orderTime', 'desc')
+        where('userId', '==', userId)
       );
       
       const querySnapshot = await getDocs(q);
@@ -84,7 +98,8 @@ export const ordersService = {
         } as Order);
       });
       
-      return orders;
+      // Sort in memory instead of using Firestore orderBy to avoid index requirement
+      return orders.sort((a, b) => b.orderTime.getTime() - a.orderTime.getTime());
     } catch (error) {
       throw error;
     }

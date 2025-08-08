@@ -1,13 +1,15 @@
 import { Tabs } from 'expo-router';
-import { useAuth } from '@/hooks/useAuth';
+import { useAuth } from '@/contexts/AuthContext';
 import { router } from 'expo-router';
 import { useEffect } from 'react';
 import { Chrome as Home, Package, ShoppingCart, Gift, User } from 'lucide-react-native';
 import { useApp } from '@/contexts/AppContext';
+import { useCart } from '@/contexts/CartContext';
 
 export default function TabLayout() {
   const { user, userProfile, loading } = useAuth();
   const { t, colors, isDarkMode } = useApp();
+  const { getCartCount } = useCart();
 
   useEffect(() => {
     if (!loading && !user) {
@@ -66,6 +68,7 @@ export default function TabLayout() {
           ),
         }}
       />
+
       <Tabs.Screen
         name="orders"
         options={{

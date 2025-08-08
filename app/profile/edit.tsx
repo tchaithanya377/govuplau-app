@@ -25,7 +25,7 @@ import {
   Save,
   Camera,
 } from 'lucide-react-native';
-import { useAuth } from '@/hooks/useAuth';
+import { useAuth } from '@/contexts/AuthContext';
 import { authService } from '@/services/authService';
 import { useApp } from '@/contexts/AppContext';
 

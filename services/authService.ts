@@ -8,6 +8,7 @@ import {
 import { doc, setDoc, getDoc, updateDoc } from 'firebase/firestore';
 import { auth, db } from '@/config/firebase';
 
+
 export interface UserProfile {
   uid: string;
   email: string;
@@ -45,6 +46,14 @@ export interface Address {
   label: string;
   address: string;
   isDefault: boolean;
+  street?: string;
+  area?: string;
+  city?: string;
+  state?: string;
+  pincode?: string;
+  landmark?: string;
+  latitude?: number;
+  longitude?: number;
 }
 
 export const authService = {
@@ -108,6 +117,7 @@ export const authService = {
     try {
       await signOut(auth);
     } catch (error) {
+      console.error('Sign out error:', error);
       throw error;
     }
   },
@@ -261,24 +271,33 @@ export const authService = {
       const userDoc = await getDoc(userRef);
       
       if (userDoc.exists()) {
-        const userData = userDoc.data();
-        const addresses = userData.addresses || [];
-        
-        const filteredAddresses = addresses.filter(addr => addr.id !== addressId);
-        
-        // If we deleted the default address, make the first remaining address default
-        if (filteredAddresses.length > 0 && !filteredAddresses.some(addr => addr.isDefault)) {
-          filteredAddresses[0].isDefault = true;
-        }
+        const userData = userDoc.data() as UserProfile;
+        const addresses = userData.addresses.filter(addr => addr.id !== addressId);
         
         await updateDoc(userRef, {
-          addresses: filteredAddresses,
-          updatedAt: new Date().toISOString()
+          addresses,
+          updatedAt: new Date().toISOString(),
         });
       }
     } catch (error) {
-      console.error('Delete address error:', error);
+      console.error('Error deleting address:', error);
       throw error;
+    }
+  },
+
+  // Create sample data for testing (remove in production)
+  async createSampleData(uid: string): Promise<void> {
+    try {
+      const userRef = doc(db, 'users', uid);
+      await updateDoc(userRef, {
+        points: 1250,
+        walletBalance: 450,
+        totalReferrals: 3,
+        tier: 'Silver',
+        updatedAt: new Date().toISOString(),
+      });
+    } catch (error) {
+      console.error('Error creating sample data:', error);
     }
   },
 };

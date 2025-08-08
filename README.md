@@ -5,7 +5,7 @@ A modern, user-friendly mobile application for fresh cow milk delivery services 
 ## Features
 
 ### Core Functionality
-- **User Authentication**: Sign up and login with email/phone
+- **User Authentication**: Sign up and login with email/phone or Google Sign-In
 - **Product Catalog**: Browse fresh cow milk varieties (fresh, organic, A2, flavored)
 - **Delivery Scheduling**: One-time orders or subscription-based deliveries
 - **Order Management**: Track orders with real-time status updates
@@ -93,14 +93,31 @@ npm run dev
 
 ### Environment Setup
 
-Create a `.env` file in the root directory:
+1. Copy the example environment file:
+```bash
+cp env.example .env
+```
+
+2. Update the `.env` file with your configuration:
 
 ```env
-EXPO_PUBLIC_API_URL=https://your-api-url.com
+# Firebase Configuration
 EXPO_PUBLIC_FIREBASE_API_KEY=your-firebase-api-key
 EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN=your-project.firebaseapp.com
 EXPO_PUBLIC_FIREBASE_PROJECT_ID=your-project-id
+EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET=your-project.appspot.com
+EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=123456789
+EXPO_PUBLIC_FIREBASE_APP_ID=1:123456789:web:abcdef123456
+
+# Google Sign-In Configuration (Optional)
+EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID=your_web_client_id.apps.googleusercontent.com
+EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID=your_ios_client_id.apps.googleusercontent.com
+EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID=your_android_client_id.apps.googleusercontent.com
 ```
+
+### Google Sign-In Setup (Optional)
+
+To enable Google Sign-In functionality, follow the detailed setup guide in [GOOGLE_SIGNIN_SETUP.md](./GOOGLE_SIGNIN_SETUP.md).
 
 ## Key Features Implementation
 

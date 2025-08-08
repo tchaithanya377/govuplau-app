@@ -9,6 +9,8 @@ import {
   Image,
   ActivityIndicator,
   Alert,
+  Dimensions,
+  Share,
 } from 'react-native';
 import { useLocalSearchParams, router } from 'expo-router';
 import {
@@ -21,18 +23,48 @@ import {
   Clock,
   Shield,
   Truck,
+  Heart,
+  Share2,
+  CreditCard,
+  Zap,
+  Gift,
+  CheckCircle,
+  AlertCircle,
 } from 'lucide-react-native';
 import { StatusBar } from 'expo-status-bar';
 import { productsService, Product } from '@/services/productsService';
+import { paymentService, PaymentData } from '@/services/paymentService';
+import { ordersService, Order, OrderItem } from '@/services/ordersService';
+import { rewardsService } from '@/services/rewardsService';
+import { useAuth } from '@/contexts/AuthContext';
+import { useApp } from '@/contexts/AppContext';
+import { useCart, CartItem } from '@/contexts/CartContext';
+import { generateOrderNumber } from '../../utils/generateOrderNumber';
+import { calculateSubscriptionPrice } from '../../utils/calculateSubscriptionPrice';
+
+const { width } = Dimensions.get('window');
+
+// Razorpay types for web
+declare global {
+  interface Window {
+    Razorpay: any;
+  }
+}
 
 export default function ProductDetailScreen() {
   const { id } = useLocalSearchParams();
+  const { user, userProfile } = useAuth();
+  const { colors, isDarkMode } = useApp();
+  const { addToCart, isInCart } = useCart();
   const [product, setProduct] = useState<Product | null>(null);
   const [loading, setLoading] = useState(true);
+  const [isFavorite, setIsFavorite] = useState(false);
+  const [processingPayment, setProcessingPayment] = useState(false);
+  const [selectedImageIndex, setSelectedImageIndex] = useState(0);
   
   // Order configuration
   const [orderType, setOrderType] = useState<'one-time' | 'subscribe'>('one-time');
-  const [frequency, setFrequency] = useState<'daily' | 'weekly' | 'monthly'>('daily');
+  const [frequency, setFrequency] = useState<'weekly' | 'monthly' | '6-month'>('weekly');
   const [volume, setVolume] = useState('1L');
   const [quantity, setQuantity] = useState(1);
   const [selectedDays, setSelectedDays] = useState<string[]>(['Monday', 'Wednesday', 'Friday']);
@@ -40,10 +72,16 @@ export default function ProductDetailScreen() {
   const getDeliveryCount = () => {
     if (orderType === 'one-time') return 1;
     
-    if (frequency === 'weekly') return selectedDays.length * 4; // 4 weeks
-    if (frequency === 'monthly') return 30; // Daily for 1 month
-    if (frequency === '6-month') return 180; // Daily for 6 months
-    return 1;
+    switch (frequency) {
+      case 'weekly':
+        return selectedDays.length * 4; // 4 weeks
+      case 'monthly':
+        return 30; // 30 days
+      case '6-month':
+        return 180; // 6 months daily
+      default:
+        return 1;
+    }
   };
 
   const volumeOptions = ['500ml', '1L', '2L'];
@@ -52,7 +90,23 @@ export default function ProductDetailScreen() {
 
   useEffect(() => {
     loadProduct();
+    loadRazorpayScript();
   }, [id]);
+
+  const loadRazorpayScript = () => {
+    return new Promise((resolve) => {
+      if (typeof window !== 'undefined' && window.Razorpay) {
+        resolve(true);
+        return;
+      }
+
+      const script = document.createElement('script');
+      script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+      script.onload = () => resolve(true);
+      script.onerror = () => resolve(false);
+      document.body.appendChild(script);
+    });
+  };
 
   const loadProduct = async () => {
     try {
@@ -78,48 +132,18 @@ export default function ProductDetailScreen() {
     }
   };
 
-  const calculatePrice = () => {
-    if (!product) return { pricePerUnit: 0, totalPrice: 0, discount: 0, finalPrice: 0, deliveries: 1 };
-
-    // Base calculation: Firebase price per litre
-    const pricePerLitre = product.price / (product.weight || 1);
-    
-    // Volume pricing
-    let volumeInLitres = 1;
-    if (volume === '500ml') volumeInLitres = 0.5;
-    else if (volume === '1L') volumeInLitres = 1;
-    else if (volume === '2L') volumeInLitres = 2;
-    
-    const pricePerUnit = pricePerLitre * volumeInLitres;
-    const basePrice = pricePerUnit * quantity;
-    
-    // Delivery count based on frequency
-    let deliveries = 1;
-    if (orderType === 'subscribe') {
-      deliveries = getDeliveryCount();
-    }
-    
-    const totalPrice = basePrice * deliveries;
-    
-    // Subscription discounts
-    let discount = 0;
-    if (orderType === 'subscribe') {
-      if (frequency === 'weekly') discount = 0.03; // 3% off
-      else if (frequency === 'monthly') discount = 0.05; // 5% off
-      else if (frequency === '6-month') discount = 0.10; // 10% off
-    }
-    
-    const discountAmount = totalPrice * discount;
-    const finalPrice = totalPrice - discountAmount;
-    
-    return {
-      pricePerUnit,
-      totalPrice,
-      discount: discount * 100,
-      discountAmount,
-      finalPrice,
-      deliveries
-    };
+  // Remove the old calculatePrice function and replace with a call to the utility
+  const getPricing = () => {
+    if (!product) return { pricePerUnit: 0, basePrice: 0, deliveries: 1, totalPrice: 0, discountPercent: 0, discountAmount: 0, finalPrice: 0, savings: 0 };
+    return calculateSubscriptionPrice({
+      productPrice: product.price,
+      productWeight: product.weight,
+      volume,
+      quantity,
+      orderType,
+      frequency: orderType === 'subscribe' ? frequency : undefined,
+      selectedDays: frequency === 'weekly' ? selectedDays : [],
+    });
   };
 
   const getFrequencyTotalPrice = (freq: string) => {
@@ -141,15 +165,15 @@ export default function ProductDetailScreen() {
     switch (freq) {
       case 'weekly':
         deliveries = selectedDays.length * 4;
-        discount = 0.03; // 3% off
+        discount = 0.05; // 5% off
         break;
       case 'monthly':
-        deliveries = 30; // Daily for 1 month
-        discount = 0.05; // 5% off
+        deliveries = 30;
+        discount = 0.10; // 10% off
         break;
       case '6-month':
         deliveries = 180;
-        discount = 0.10; // 10% off
+        discount = 0.15; // 15% off
         break;
     }
     
@@ -201,28 +225,235 @@ export default function ProductDetailScreen() {
   const handleAddToCart = async () => {
     if (!product) return;
 
-    const pricing = calculatePrice();
-    const orderData = {
+    const cartItem: CartItem = {
+      id: `${product.id}-${orderType}-${frequency || 'one-time'}-${volume}`,
       product,
       orderType,
       frequency: orderType === 'subscribe' ? frequency : undefined,
       volume,
       quantity,
-      selectedDays: frequency === 'weekly' ? selectedDays : [],
-      pricing
+      selectedDays: (frequency === 'weekly' && selectedDays && selectedDays.length > 0) ? selectedDays : undefined,
     };
-    
-    console.log('Add to cart:', orderData);
     
     try {
       await productsService.updateSales(product.id, quantity);
+      addToCart(cartItem);
       Alert.alert('Added to Cart!', 'Product has been added to your cart.', [
         { text: 'Continue Shopping', style: 'cancel' },
-        { text: 'View Cart', onPress: () => router.push('/checkout') }
+        { text: 'View Cart', onPress: () => router.push('/cart') }
       ]);
     } catch (error) {
       console.error('Error updating sales:', error);
+      Alert.alert('Error', 'Failed to add product to cart. Please try again.');
     }
+  };
+
+  const handleBuyNow = async () => {
+    if (!user || !userProfile) {
+      Alert.alert('Login Required', 'Please login to continue with your purchase');
+      return;
+    }
+
+    if (!product) return;
+
+    // Check if user has a delivery address
+    if (!userProfile.addresses || userProfile.addresses.length === 0) {
+      Alert.alert(
+        'Delivery Address Required', 
+        'Please add a delivery address in your profile before placing an order.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Add Address', onPress: () => router.push('/profile/addresses') }
+        ]
+      );
+      return;
+    }
+
+    // Check if product is in stock
+    if (product.stock === 0) {
+      Alert.alert('Out of Stock', 'This product is currently out of stock. Please try again later.');
+      return;
+    }
+
+    // Check if requested quantity is available
+    if (quantity > product.stock) {
+      Alert.alert('Insufficient Stock', `Only ${product.stock} units available. Please reduce quantity.`);
+      return;
+    }
+
+    const pricing = getPricing();
+    const total = pricing.finalPrice;
+
+    try {
+      setProcessingPayment(true);
+
+      // Always create the order object here
+      const orderItems: OrderItem[] = [{
+        productId: product.id,
+        name: product.name,
+        image: product.image,
+        quantity: quantity,
+        volume: volume,
+        price: pricing.pricePerUnit,
+      }];
+
+      const newOrder: Omit<Order, 'id'> = {
+        userId: user.uid,
+        items: orderItems,
+        total,
+        status: 'confirmed',
+        orderType: orderType as 'one-time' | 'subscription',
+        ...(orderType === 'subscribe' && { frequency }),
+        deliveryDate: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+        deliveryTime: '6:00 AM',
+        deliveryType: 'morning',
+        address: userProfile.addresses[0].address,
+        paymentMethod: 'Online Payment',
+        orderTime: new Date(),
+        trackingSteps: [
+          { title: 'Order Placed', completed: true, time: new Date().toLocaleTimeString() },
+          { title: 'Order Confirmed', completed: false, time: '' },
+          { title: 'Preparing', completed: false, time: '' },
+          { title: 'Out for Delivery', completed: false, time: '' },
+          { title: 'Delivered', completed: false, time: '' },
+        ],
+      };
+
+      // Generate a meaningful order number with delivery type and user initials
+      const deliveryType = newOrder.deliveryType || 'morning';
+      const userInitials = userProfile?.name ? userProfile.name.slice(0, 2).toUpperCase() : '';
+      const simpleOrderNumber = generateOrderNumber(deliveryType, userInitials);
+      // Create the order document in Firestore with this order number before payment
+      await ordersService.createOrderWithId(simpleOrderNumber, newOrder);
+
+      // Configure Razorpay options for test mode (no order_id)
+      const options = {
+        key: process.env.EXPO_PUBLIC_RAZORPAY_KEY_ID || 'rzp_test_1234567890', // Use test key
+        amount: total * 100, // Amount in paise
+        currency: 'INR',
+        name: 'Bolt Express',
+        description: `${product.name} - ${orderType === 'subscribe' ? 'Subscription' : 'One-time'} Order`,
+        prefill: {
+          name: userProfile.name,
+          email: userProfile.email,
+          contact: userProfile.phone || '',
+        },
+        notes: {
+          address: newOrder.address,
+          orderNumber: simpleOrderNumber,
+          productName: product.name,
+          orderType: orderType,
+        },
+        theme: {
+          color: '#2563EB',
+        },
+        modal: {
+          ondismiss: async () => {
+            await paymentService.handlePaymentFailure(simpleOrderNumber, 'Payment cancelled by user');
+            Alert.alert('Payment Cancelled', 'Your payment was cancelled.');
+          },
+        },
+        handler: async (response) => {
+          try {
+            // Verify payment (client-side only)
+            const isVerified = await paymentService.verifyPayment({
+              razorpay_payment_id: response.razorpay_payment_id,
+              razorpay_order_id: response.razorpay_order_id,
+              razorpay_signature: response.razorpay_signature,
+            });
+
+            if (isVerified) {
+              // Process successful payment
+              await paymentService.processSuccessfulPayment(
+                user.uid,
+                simpleOrderNumber,
+                response,
+                total
+              );
+
+              Alert.alert(
+                'Payment Successful!',
+                `Your order (${simpleOrderNumber}) has been placed successfully.`,
+                [{ text: 'View Order', onPress: () => router.push('/(tabs)/orders') }]
+              );
+            } else {
+              throw new Error('Payment verification failed');
+            }
+          } catch (error) {
+            console.error('Payment processing error:', error);
+            await paymentService.handlePaymentFailure(simpleOrderNumber, 'Payment verification failed');
+            Alert.alert('Payment Failed', 'There was an issue processing your payment. Please try again.');
+          }
+        },
+      };
+
+      // Open Razorpay checkout
+      if (window.Razorpay) {
+        const rzp = new window.Razorpay(options);
+        rzp.open();
+      } else {
+        throw new Error('Razorpay not loaded');
+      }
+    } catch (error) {
+      console.error('Payment initiation error:', error);
+      // Improved error handling for Razorpay
+      let message = 'Your payment was cancelled.';
+      if (error && error.description) {
+        if (error.description.toLowerCase().includes('cancel')) {
+          message = 'You cancelled the payment.';
+        } else {
+          message = error.description;
+        }
+      } else if (error && error.error && error.error.description) {
+        message = error.error.description;
+      }
+      await paymentService.handlePaymentFailure(simpleOrderNumber, message);
+      Alert.alert('Payment Cancelled', message);
+    } finally {
+      setProcessingPayment(false);
+    }
+  };
+
+  const handleShare = async () => {
+    if (!product) return;
+    
+    try {
+      await Share.share({
+        message: `Check out this amazing ${product.name} from Govupalu! ${product.description}`,
+        title: product.name,
+      });
+    } catch (error) {
+      console.error('Error sharing:', error);
+    }
+  };
+
+  const handleNotifyMe = () => {
+    Alert.alert(
+      'Notify Me',
+      'We\'ll notify you when this product is back in stock!',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { 
+          text: 'Notify Me', 
+          onPress: () => {
+            Alert.alert('Success', 'You\'ll be notified when the product is back in stock!');
+          }
+        }
+      ]
+    );
+  };
+
+  const handleSubscriptionInfo = () => {
+    Alert.alert(
+      'Subscription Information',
+      `• Weekly: 5% off, choose your delivery days\n• Monthly: 10% off, daily delivery for 30 days\n• 6 Months: 15% off, daily delivery for 180 days\n• Cancel anytime from your profile\n• Pause deliveries when needed\n• Free delivery on all subscriptions`,
+      [{ text: 'Got it!', style: 'default' }]
+    );
+  };
+
+  const toggleFavorite = () => {
+    setIsFavorite(!isFavorite);
+    // Here you would typically save to user's favorites in the database
   };
 
   const getStockStatus = () => {
@@ -262,7 +493,7 @@ export default function ProductDetailScreen() {
     );
   }
 
-  const pricing = calculatePrice();
+  const pricing = getPricing();
   const stockStatus = getStockStatus();
 
   return (
@@ -275,7 +506,14 @@ export default function ProductDetailScreen() {
             <ArrowLeft size={24} color="#111827" />
           </TouchableOpacity>
           <Text style={styles.headerTitle}>Product Details</Text>
-          <View style={styles.placeholder} />
+          <View style={styles.headerActions}>
+            <TouchableOpacity onPress={toggleFavorite} style={styles.headerActionButton}>
+              <Heart size={20} color={isFavorite ? "#EF4444" : "#6B7280"} fill={isFavorite ? "#EF4444" : "none"} />
+            </TouchableOpacity>
+            <TouchableOpacity onPress={handleShare} style={styles.headerActionButton}>
+              <Share2 size={20} color="#6B7280" />
+            </TouchableOpacity>
+          </View>
         </View>
 
         <ScrollView showsVerticalScrollIndicator={false} style={styles.scrollView}>
@@ -285,6 +523,11 @@ export default function ProductDetailScreen() {
             <View style={[styles.stockBadge, { backgroundColor: stockStatus.color }]}>
               <Text style={styles.stockText}>{stockStatus.text}</Text>
             </View>
+            {pricing.discountPercent > 0 && (
+              <View style={styles.discountBadge}>
+                <Text style={styles.discountBadgeText}>{pricing.discountPercent}% OFF</Text>
+              </View>
+            )}
           </View>
 
           {/* Product Info */}
@@ -305,86 +548,119 @@ export default function ProductDetailScreen() {
 
             <Text style={styles.description}>{product.description}</Text>
 
-            {/* Features */}
-            <View style={styles.featuresContainer}>
-              <View style={styles.feature}>
-                <Shield size={16} color="#059669" />
-                <Text style={styles.featureText}>Fresh & Pure</Text>
+            {/* Quick Price Display */}
+            <View style={styles.quickPriceContainer}>
+              <View style={styles.priceInfo}>
+                <Text style={styles.priceLabel}>Price per {volume}</Text>
+                <Text style={styles.priceValue}>₹{pricing.pricePerUnit.toFixed(0)}</Text>
               </View>
-              <View style={styles.feature}>
-                <Truck size={16} color="#059669" />
-                <Text style={styles.featureText}>Daily Delivery</Text>
-              </View>
-              <View style={styles.feature}>
-                <Clock size={16} color="#059669" />
-                <Text style={styles.featureText}>Expires in {product.expiryDays} days</Text>
-              </View>
+              {pricing.discountPercent > 0 && (
+                <View style={styles.savingsInfo}>
+                  <Gift size={16} color="#059669" />
+                  <Text style={styles.savingsText}>Save ₹{pricing.savings.toFixed(0)}</Text>
+                </View>
+              )}
             </View>
+
+            {/* Enhanced Price Breakdown for Subscriptions */}
+            {orderType === 'subscribe' && pricing.discountPercent > 0 && (
+              <View style={styles.subscriptionPricingCard}>
+                <Text style={styles.subscriptionPricingTitle}>Subscription Savings</Text>
+                <View style={styles.pricingBreakdown}>
+                  <View style={styles.pricingRow}>
+                    <Text style={styles.pricingLabel}>Original Price ({pricing.deliveries} deliveries)</Text>
+                    <Text style={styles.originalPrice}>₹{pricing.totalPrice.toFixed(0)}</Text>
+                  </View>
+                  <View style={styles.pricingRow}>
+                    <Text style={styles.pricingLabel}>Discount ({pricing.discountPercent}%)</Text>
+                    <Text style={styles.discountText}>-₹{pricing.discountAmount.toFixed(0)}</Text>
+                  </View>
+                  <View style={[styles.pricingRow, styles.finalPriceRow]}>
+                    <Text style={styles.finalPriceLabel}>Final Price</Text>
+                    <Text style={styles.finalPriceValue}>₹{pricing.finalPrice.toFixed(0)}</Text>
+                  </View>
+                  <View style={styles.pricingRow}>
+                    <Text style={styles.pricingLabel}>Per Delivery</Text>
+                    <Text style={styles.perDeliveryPrice}>₹{(pricing.finalPrice / pricing.deliveries).toFixed(0)}</Text>
+                  </View>
+                </View>
+                <View style={styles.savingsHighlight}>
+                  <Text style={styles.savingsHighlightText}>
+                    🎉 You save ₹{pricing.savings.toFixed(0)} with this subscription!
+                  </Text>
+                </View>
+              </View>
+            )}
           </View>
 
           {/* Order Configuration */}
           <View style={styles.configSection}>
             {/* Order Type */}
             <View style={styles.configGroup}>
-              <Text style={styles.configTitle}>Order Type</Text>
-              <View style={styles.toggleContainer}>
+              <Text style={styles.configTitle}>How would you like to order?</Text>
+              <View style={styles.orderTypeContainer}>
                 <TouchableOpacity
-                  style={[styles.toggleButton, orderType === 'one-time' && styles.toggleActive]}
+                  style={[styles.orderTypeCard, orderType === 'one-time' && styles.orderTypeCardActive]}
                   onPress={() => setOrderType('one-time')}
                 >
-                  <Text style={[styles.toggleText, orderType === 'one-time' && styles.toggleTextActive]}>
+                  <Text style={styles.orderTypeIcon}>🛒</Text>
+                  <Text style={[styles.orderTypeLabel, orderType === 'one-time' && styles.orderTypeLabelActive]}>
                     One-Time
                   </Text>
+                  <Text style={styles.orderTypeDescription}>Order once</Text>
                 </TouchableOpacity>
+                
                 <TouchableOpacity
-                  style={[styles.toggleButton, orderType === 'subscribe' && styles.toggleActive]}
+                  style={[styles.orderTypeCard, orderType === 'subscribe' && styles.orderTypeCardActive]}
                   onPress={() => setOrderType('subscribe')}
                 >
-                  <Text style={[styles.toggleText, orderType === 'subscribe' && styles.toggleTextActive]}>
-                    Subscribe & Save
+                  <Text style={styles.orderTypeIcon}>🔄</Text>
+                  <Text style={[styles.orderTypeLabel, orderType === 'subscribe' && styles.orderTypeLabelActive]}>
+                    Subscribe
                   </Text>
+                  <Text style={styles.orderTypeDescription}>Save up to 15%</Text>
                 </TouchableOpacity>
               </View>
             </View>
 
-            {/* Frequency (for subscription) */}
+                        {/* Frequency (for subscription) */}
             {orderType === 'subscribe' && (
               <View style={styles.configGroup}>
-                <Text style={styles.configTitle}>Delivery Frequency</Text>
-                <View style={styles.frequencyContainer}>
+                <Text style={styles.configTitle}>Choose your plan</Text>
+                <View style={styles.planContainer}>
                   {[
-                    { value: 'daily', label: 'Daily', discount: '10% off' },
-                    { value: 'weekly', label: 'Weekly', discount: '5% off' },
-                    { value: 'monthly', label: 'Monthly', discount: '3% off' }
+                    { value: 'weekly', label: 'Weekly', discount: '5%', icon: '📅', description: '4 weeks' },
+                    { value: 'monthly', label: 'Monthly', discount: '10%', icon: '📆', description: '30 days' },
+                    { value: '6-month', label: '6 Months', discount: '15%', icon: '🎯', description: '180 days' }
                   ].map((freq) => (
                     <TouchableOpacity
                       key={freq.value}
                       style={[
-                        styles.frequencyButton,
-                        frequency === freq.value && styles.frequencyActive
+                        styles.planCard,
+                        frequency === freq.value && styles.planCardActive
                       ]}
                       onPress={() => setFrequency(freq.value as any)}
                     >
-                      <Text style={[
-                        styles.frequencyLabel,
-                        frequency === freq.value && styles.frequencyLabelActive
-                      ]}>
+                      <Text style={styles.planIcon}>{freq.icon}</Text>
+                      <Text style={[styles.planLabel, frequency === freq.value && styles.planLabelActive]}>
                         {freq.label}
                       </Text>
-                      <Text style={[
-                        styles.frequencyDiscount,
-                        frequency === freq.value && styles.frequencyDiscountActive
-                      ]}>
-                        {freq.discount}
-                      </Text>
+                      <Text style={styles.planDescription}>{freq.description}</Text>
+                      <View style={[styles.planDiscount, frequency === freq.value && styles.planDiscountActive]}>
+                        <Text style={[styles.planDiscountText, frequency === freq.value && styles.planDiscountTextActive]}>
+                          {freq.discount} OFF
+                        </Text>
+                      </View>
                     </TouchableOpacity>
                   ))}
                 </View>
+              </View>
+            )}
 
                 {/* Weekly Day Selection */}
                 {frequency === 'weekly' && (
                   <View style={styles.daysSelection}>
-                    <Text style={styles.daysTitle}>Select Days</Text>
+                    <Text style={styles.daysTitle}>Select delivery days</Text>
                     <View style={styles.daysContainer}>
                       {weekDays.map((day, index) => (
                         <TouchableOpacity
@@ -404,48 +680,18 @@ export default function ProductDetailScreen() {
                         </TouchableOpacity>
                       ))}
                     </View>
-                    <Text style={styles.selectedDaysText}>
-                      {selectedDays.length} day{selectedDays.length !== 1 ? 's' : ''} selected
-                    </Text>
                   </View>
                 )}
 
-                {/* Frequency Comparison */}
-                {orderType === 'subscribe' && (
-                  <View style={styles.frequencyComparison}>
-                    <Text style={styles.comparisonTitle}>Plan Comparison</Text>
-                    <View style={styles.comparisonGrid}>
-                      <View style={styles.comparisonItem}>
-                        <Text style={styles.comparisonLabel}>Weekly</Text>
-                        <Text style={styles.comparisonBasePrice}>₹{getFrequencyBasePrice('weekly').toFixed(0)}</Text>
-                        <Text style={styles.comparisonPrice}>₹{getFrequencyTotalPrice('weekly').toFixed(0)}</Text>
-                        <Text style={styles.comparisonPeriod}>per month</Text>
-                        <Text style={styles.comparisonDiscount}>3% off</Text>
-                      </View>
-                      <View style={styles.comparisonItem}>
-                        <Text style={styles.comparisonLabel}>Monthly (Daily)</Text>
-                        <Text style={styles.comparisonBasePrice}>₹{getFrequencyBasePrice('monthly').toFixed(0)}</Text>
-                        <Text style={styles.comparisonPrice}>₹{getFrequencyTotalPrice('monthly').toFixed(0)}</Text>
-                        <Text style={styles.comparisonPeriod}>per month</Text>
-                        <Text style={styles.comparisonDiscount}>5% off</Text>
-                      </View>
-                      <View style={[styles.comparisonItem, styles.bestValue]}>
-                        <Text style={styles.comparisonLabel}>6-Month Plan</Text>
-                        <Text style={styles.comparisonBasePrice}>₹{(getFrequencyBasePrice('6-month') / 6).toFixed(0)}</Text>
-                        <Text style={styles.comparisonPrice}>₹{(getFrequencyTotalPrice('6-month') / 6).toFixed(0)}</Text>
-                        <Text style={styles.comparisonPeriod}>per month</Text>
-                        <Text style={styles.comparisonDiscount}>10% off</Text>
-                        <Text style={styles.bestValueBadge}>Best Value</Text>
-                      </View>
-                    </View>
-                  </View>
-                )}
+                
               </View>
             )}
 
-            {/* Volume Selection */}
+            {/* Volume & Quantity */}
             <View style={styles.configGroup}>
-              <Text style={styles.configTitle}>Volume</Text>
+              <Text style={styles.configTitle}>Select volume & quantity</Text>
+              
+              {/* Volume Selection */}
               <View style={styles.volumeContainer}>
                 {volumeOptions.map((vol) => (
                   <TouchableOpacity
@@ -465,81 +711,134 @@ export default function ProductDetailScreen() {
                   </TouchableOpacity>
                 ))}
               </View>
-            </View>
 
-            {/* Quantity Selection */}
-            <View style={styles.configGroup}>
-              <Text style={styles.configTitle}>Quantity</Text>
+              {/* Quantity Selection */}
               <View style={styles.quantityContainer}>
-                <TouchableOpacity
-                  onPress={() => setQuantity(Math.max(1, quantity - 1))}
-                  style={styles.quantityButton}
-                >
-                  <Minus size={20} color="#2563EB" />
-                </TouchableOpacity>
-                <Text style={styles.quantityText}>{quantity}</Text>
-                <TouchableOpacity
-                  onPress={() => setQuantity(Math.min(product.stock, quantity + 1))}
-                  style={styles.quantityButton}
-                  disabled={quantity >= product.stock}
-                >
-                  <Plus size={20} color={quantity >= product.stock ? "#9CA3AF" : "#2563EB"} />
-                </TouchableOpacity>
+                <Text style={styles.quantityLabel}>Quantity:</Text>
+                <View style={styles.quantityControls}>
+                  <TouchableOpacity
+                    onPress={() => setQuantity(Math.max(1, quantity - 1))}
+                    style={styles.quantityButton}
+                  >
+                    <Minus size={20} color="#2563EB" />
+                  </TouchableOpacity>
+                  <Text style={styles.quantityText}>{quantity}</Text>
+                  <TouchableOpacity
+                    onPress={() => setQuantity(Math.min(product.stock, quantity + 1))}
+                    style={styles.quantityButton}
+                    disabled={quantity >= product.stock}
+                  >
+                    <Plus size={20} color={quantity >= product.stock ? "#9CA3AF" : "#2563EB"} />
+                  </TouchableOpacity>
+                </View>
               </View>
             </View>
-          </View>
 
-          {/* Price Summary */}
-          <View style={styles.priceSection}>
-            <Text style={styles.configTitle}>Price Summary</Text>
-            <View style={styles.priceCard}>
-              <View style={styles.priceRow}>
-                <Text style={styles.priceLabel}>Price per {volume}</Text>
-                <Text style={styles.priceValue}>₹{pricing.pricePerUnit.toFixed(0)}</Text>
-              </View>
-              <View style={styles.priceRow}>
-                <Text style={styles.priceLabel}>Quantity × {quantity}</Text>
-                <Text style={styles.priceValue}>₹{(pricing.pricePerUnit * quantity).toFixed(0)}</Text>
-              </View>
-              {orderType === 'subscribe' && (
-                <>
-                  <View style={styles.priceRow}>
-                    <Text style={styles.priceLabel}>Deliveries ({pricing.deliveries})</Text>
-                    <Text style={styles.priceValue}>₹{pricing.totalPrice.toFixed(0)}</Text>
-                  </View>
-                  {pricing.discount > 0 && (
+            {/* Price Summary */}
+            <View style={styles.priceSection}>
+              <Text style={styles.configTitle}>Order Summary</Text>
+              <View style={styles.priceCard}>
+                <View style={styles.priceRow}>
+                  <Text style={styles.priceLabel}>Price per {volume}</Text>
+                  <Text style={styles.priceValue}>₹{pricing.pricePerUnit.toFixed(0)}</Text>
+                </View>
+                <View style={styles.priceRow}>
+                  <Text style={styles.priceLabel}>Quantity</Text>
+                  <Text style={styles.priceValue}>× {quantity}</Text>
+                </View>
+                {orderType === 'subscribe' && (
+                  <>
                     <View style={styles.priceRow}>
-                      <Text style={styles.priceLabel}>Discount ({pricing.discount}%)</Text>
-                      <Text style={styles.discountValue}>-₹{pricing.discountAmount.toFixed(0)}</Text>
+                      <Text style={styles.priceLabel}>Deliveries</Text>
+                      <Text style={styles.priceValue}>{pricing.deliveries} times</Text>
                     </View>
-                  )}
-                </>
-              )}
-              <View style={[styles.priceRow, styles.totalRow]}>
-                <Text style={styles.totalLabel}>
-                  {orderType === 'subscribe' ? 'Total' : 'Price'}
-                </Text>
-                <Text style={styles.totalValue}>₹{pricing.finalPrice.toFixed(0)}</Text>
+                    {pricing.discountPercent > 0 && (
+                      <>
+                        <View style={styles.priceRow}>
+                          <Text style={styles.priceLabel}>Original Total</Text>
+                          <Text style={styles.originalPrice}>₹{pricing.totalPrice.toFixed(0)}</Text>
+                        </View>
+                        <View style={styles.priceRow}>
+                          <Text style={styles.priceLabel}>Discount ({pricing.discountPercent}%)</Text>
+                          <Text style={styles.discountValue}>-₹{pricing.discountAmount.toFixed(0)}</Text>
+                        </View>
+                        <View style={styles.savingsRow}>
+                          <Text style={styles.savingsLabel}>You Save</Text>
+                          <Text style={styles.savingsValue}>₹{pricing.savings.toFixed(0)}</Text>
+                        </View>
+                      </>
+                    )}
+                  </>
+                )}
+                <View style={[styles.priceRow, styles.totalRow]}>
+                  <Text style={styles.totalLabel}>Total</Text>
+                  <Text style={styles.totalValue}>₹{pricing.finalPrice.toFixed(0)}</Text>
+                </View>
+                {orderType === 'subscribe' && (
+                  <View style={styles.perDeliveryRow}>
+                    <Text style={styles.perDeliveryLabel}>Per Delivery</Text>
+                    <Text style={styles.perDeliveryValue}>₹{(pricing.finalPrice / pricing.deliveries).toFixed(0)}</Text>
+                  </View>
+                )}
               </View>
+            </View>
+
+          {/* Trust Badges */}
+          <View style={styles.trustSection}>
+            <View style={styles.trustItem}>
+              <Shield size={16} color="#059669" />
+              <Text style={styles.trustText}>Secure Payment</Text>
+            </View>
+            <View style={styles.trustItem}>
+              <Truck size={16} color="#059669" />
+              <Text style={styles.trustText}>Free Delivery</Text>
+            </View>
+            <View style={styles.trustItem}>
+              <CheckCircle size={16} color="#059669" />
+              <Text style={styles.trustText}>Quality Assured</Text>
             </View>
           </View>
         </ScrollView>
 
-        {/* Add to Cart Button */}
+        {/* Action Buttons */}
         <View style={styles.bottomContainer}>
-          <TouchableOpacity
-            style={[
-              styles.addToCartButton,
-              product.stock === 0 && styles.addToCartButtonDisabled
-            ]}
-            onPress={handleAddToCart}
-            disabled={product.stock === 0}
-          >
-            <ShoppingCart size={20} color="#FFFFFF" />
-            <Text style={styles.addToCartText}>
-              {product.stock === 0 ? 'Out of Stock' : 'Add to Cart'}
-            </Text>
-          </TouchableOpacity>
+          {product.stock === 0 ? (
+            <TouchableOpacity
+              style={styles.notifyMeButton}
+              onPress={handleNotifyMe}
+            >
+              <AlertCircle size={20} color="#FFFFFF" />
+              <Text style={styles.notifyMeText}>Notify Me When Available</Text>
+            </TouchableOpacity>
+          ) : (
+            <View style={styles.buttonRow}>
+              <TouchableOpacity
+                style={styles.addToCartButton}
+                onPress={handleAddToCart}
+              >
+                <ShoppingCart size={20} color="#2563EB" />
+                <Text style={styles.addToCartText}>Add to Cart</Text>
+              </TouchableOpacity>
+              
+              <TouchableOpacity
+                style={[
+                  styles.buyNowButton,
+                  processingPayment && styles.buyNowButtonDisabled
+                ]}
+                onPress={handleBuyNow}
+                disabled={processingPayment}
+              >
+                {processingPayment ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <CreditCard size={20} color="#FFFFFF" />
+                )}
+                <Text style={styles.buyNowText}>
+                  {processingPayment ? 'Processing...' : 'Buy Now'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          )}
         </View>
       </SafeAreaView>
     </View>
@@ -606,8 +905,12 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#111827',
   },
-  placeholder: {
-    width: 40,
+  headerActions: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  headerActionButton: {
+    padding: 8,
   },
   scrollView: {
     flex: 1,
@@ -617,7 +920,7 @@ const styles = StyleSheet.create({
   },
   productImage: {
     width: '100%',
-    height: 250,
+    height: 300,
   },
   stockBadge: {
     position: 'absolute',
@@ -628,6 +931,20 @@ const styles = StyleSheet.create({
     borderRadius: 16,
   },
   stockText: {
+    fontSize: 12,
+    color: '#FFFFFF',
+    fontWeight: '600',
+  },
+  discountBadge: {
+    position: 'absolute',
+    top: 16,
+    right: 16,
+    backgroundColor: '#EF4444',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 16,
+  },
+  discountBadgeText: {
     fontSize: 12,
     color: '#FFFFFF',
     fontWeight: '600',
@@ -674,6 +991,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 16,
+    marginBottom: 20,
   },
   feature: {
     flexDirection: 'row',
@@ -685,6 +1003,62 @@ const styles = StyleSheet.create({
     color: '#059669',
     fontWeight: '500',
   },
+  quickPriceContainer: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    padding: 16,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+  },
+  priceInfo: {
+    flex: 1,
+  },
+  priceLabel: {
+    fontSize: 14,
+    color: '#6B7280',
+    marginBottom: 4,
+  },
+  priceValue: {
+    fontSize: 24,
+    fontWeight: '700',
+    color: '#059669',
+  },
+  savingsInfo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  savingsText: {
+    fontSize: 14,
+    color: '#059669',
+    fontWeight: '600',
+  },
+  benefitsSection: {
+    marginTop: 20,
+    padding: 16,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+  },
+  benefitsTitle: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#111827',
+    marginBottom: 12,
+  },
+  benefitsList: {
+    gap: 8,
+  },
+  benefitItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  benefitText: {
+    fontSize: 14,
+    color: '#374151',
+    fontWeight: '500',
+  },
   configSection: {
     backgroundColor: '#FFFFFF',
     marginTop: 8,
@@ -694,17 +1068,57 @@ const styles = StyleSheet.create({
   configGroup: {
     marginBottom: 24,
   },
+  configHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
   configTitle: {
     fontSize: 18,
     fontWeight: '600',
     color: '#111827',
-    marginBottom: 12,
+    marginBottom: 16,
   },
-  toggleContainer: {
-    flexDirection: 'row',
-    backgroundColor: '#F3F4F6',
-    borderRadius: 8,
+  infoButton: {
     padding: 4,
+  },
+  infoButtonText: {
+    fontSize: 16,
+  },
+  orderTypeContainer: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  orderTypeCard: {
+    flex: 1,
+    padding: 20,
+    borderRadius: 12,
+    backgroundColor: '#F9FAFB',
+    borderWidth: 2,
+    borderColor: '#E5E7EB',
+    alignItems: 'center',
+  },
+  orderTypeCardActive: {
+    backgroundColor: '#EBF8FF',
+    borderColor: '#2563EB',
+  },
+  orderTypeIcon: {
+    fontSize: 24,
+    marginBottom: 8,
+  },
+  orderTypeLabel: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#374151',
+    marginBottom: 4,
+  },
+  orderTypeLabelActive: {
+    color: '#2563EB',
+  },
+  orderTypeDescription: {
+    fontSize: 14,
+    color: '#6B7280',
   },
   toggleButton: {
     flex: 1,
@@ -723,38 +1137,118 @@ const styles = StyleSheet.create({
   toggleTextActive: {
     color: '#FFFFFF',
   },
-  frequencyContainer: {
-    gap: 8,
-  },
-  frequencyButton: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
+  subscribeButtonContent: {
     alignItems: 'center',
-    padding: 16,
-    borderRadius: 8,
-    backgroundColor: '#F9FAFB',
-    borderWidth: 1,
-    borderColor: '#E5E7EB',
   },
-  frequencyActive: {
+  saveBadge: {
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 8,
+    marginTop: 2,
+  },
+  saveBadgeText: {
+    fontSize: 10,
+    color: '#D97706',
+    fontWeight: '600',
+  },
+  subscriptionInfo: {
+    marginTop: 12,
+    padding: 12,
+    backgroundColor: '#F0F9FF',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#DBEAFE',
+  },
+  subscriptionInfoText: {
+    fontSize: 14,
+    color: '#1E40AF',
+    textAlign: 'center',
+    lineHeight: 20,
+  },
+  planContainer: {
+    gap: 12,
+  },
+  planCard: {
+    padding: 20,
+    borderRadius: 12,
+    backgroundColor: '#F9FAFB',
+    borderWidth: 2,
+    borderColor: '#E5E7EB',
+    alignItems: 'center',
+  },
+  planCardActive: {
     backgroundColor: '#EBF8FF',
     borderColor: '#2563EB',
+  },
+  planIcon: {
+    fontSize: 24,
+    marginBottom: 8,
+  },
+  planLabel: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#374151',
+    marginBottom: 4,
+  },
+  planLabelActive: {
+    color: '#2563EB',
+  },
+  planDescription: {
+    fontSize: 14,
+    color: '#6B7280',
+    marginBottom: 8,
+  },
+  planDiscount: {
+    backgroundColor: '#F3F4F6',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 16,
+  },
+  planDiscountActive: {
+    backgroundColor: '#059669',
+  },
+  planDiscountText: {
+    fontSize: 12,
+    color: '#059669',
+    fontWeight: '600',
+  },
+  planDiscountTextActive: {
+    color: '#FFFFFF',
+  },
+  frequencyIcon: {
+    fontSize: 20,
   },
   frequencyLabel: {
     fontSize: 16,
     fontWeight: '600',
     color: '#374151',
+    flex: 1,
+    marginLeft: 8,
+  },
+  frequencyDescription: {
+    fontSize: 12,
+    color: '#6B7280',
   },
   frequencyLabelActive: {
     color: '#2563EB',
   },
-  frequencyDiscount: {
-    fontSize: 14,
-    color: '#059669',
-    fontWeight: '500',
+  discountBadge: {
+    backgroundColor: '#F3F4F6',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 12,
   },
-  frequencyDiscountActive: {
+  discountBadgeActive: {
+    backgroundColor: '#059669',
+  },
+  discountBadgeText: {
+    fontSize: 12,
     color: '#059669',
+    fontWeight: '600',
+  },
+  discountBadgeTextActive: {
+    color: '#FFFFFF',
   },
   daysSelection: {
     marginTop: 16,
@@ -887,9 +1381,19 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
   },
   quantityContainer: {
+    marginTop: 16,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    justifyContent: 'space-between',
+  },
+  quantityLabel: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#374151',
+  },
+  quantityControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 20,
   },
   quantityButton: {
@@ -904,12 +1408,40 @@ const styles = StyleSheet.create({
     minWidth: 40,
     textAlign: 'center',
   },
+  subscriptionSummary: {
+    backgroundColor: '#FFFFFF',
+    marginTop: 8,
+    paddingHorizontal: 20,
+    paddingVertical: 20,
+  },
+  summaryCard: {
+    backgroundColor: '#F0F9FF',
+    borderRadius: 12,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: '#2563EB',
+  },
+  summaryRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  summaryLabel: {
+    fontSize: 14,
+    color: '#374151',
+    fontWeight: '500',
+  },
+  summaryValue: {
+    fontSize: 14,
+    color: '#2563EB',
+    fontWeight: '600',
+  },
   priceSection: {
     backgroundColor: '#FFFFFF',
     marginTop: 8,
     paddingHorizontal: 20,
     paddingVertical: 20,
-    marginBottom: 100,
   },
   priceCard: {
     backgroundColor: '#F8FAFC',
@@ -952,17 +1484,147 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#059669',
   },
+  trustSection: {
+    backgroundColor: '#FFFFFF',
+    marginTop: 8,
+    paddingHorizontal: 20,
+    paddingVertical: 16,
+    flexDirection: 'row',
+    justifyContent: 'space-around',
+  },
+  trustItem: {
+    alignItems: 'center',
+    gap: 6,
+  },
+  trustText: {
+    fontSize: 12,
+    color: '#059669',
+    fontWeight: '500',
+    textAlign: 'center',
+  },
+  deliverySection: {
+    backgroundColor: '#FFFFFF',
+    marginTop: 8,
+    paddingHorizontal: 20,
+    paddingVertical: 20,
+  },
+  deliveryTitle: {
+    fontSize: 18,
+    fontWeight: '600',
+    color: '#111827',
+    marginBottom: 16,
+  },
+  deliveryInfo: {
+    gap: 16,
+  },
+  deliveryItem: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+  },
+  deliveryTextContainer: {
+    flex: 1,
+  },
+  deliveryLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#374151',
+    marginBottom: 2,
+  },
+  deliveryValue: {
+    fontSize: 14,
+    color: '#6B7280',
+  },
+  reviewsSection: {
+    backgroundColor: '#FFFFFF',
+    marginTop: 8,
+    paddingHorizontal: 20,
+    paddingVertical: 20,
+  },
+  reviewsHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 16,
+  },
+  reviewsTitle: {
+    fontSize: 18,
+    fontWeight: '600',
+    color: '#111827',
+  },
+  reviewsCount: {
+    fontSize: 14,
+    color: '#6B7280',
+  },
+  reviewsSummary: {
+    marginBottom: 16,
+  },
+  ratingSummary: {
+    alignItems: 'center',
+    padding: 16,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+  },
+  ratingNumber: {
+    fontSize: 32,
+    fontWeight: '700',
+    color: '#111827',
+    marginBottom: 8,
+  },
+  starsContainer: {
+    flexDirection: 'row',
+    gap: 2,
+    marginBottom: 8,
+  },
+  ratingText: {
+    fontSize: 14,
+    color: '#6B7280',
+  },
+  writeReviewButton: {
+    backgroundColor: '#2563EB',
+    paddingVertical: 12,
+    paddingHorizontal: 20,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  writeReviewText: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#FFFFFF',
+  },
   bottomContainer: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
     padding: 20,
     backgroundColor: '#FFFFFF',
     borderTopWidth: 1,
     borderTopColor: '#E5E7EB',
   },
+  buttonRow: {
+    flexDirection: 'row',
+    gap: 12,
+  },
   addToCartButton: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 2,
+    borderColor: '#2563EB',
+    paddingVertical: 16,
+    borderRadius: 12,
+    gap: 8,
+  },
+  addToCartButtonDisabled: {
+    borderColor: '#9CA3AF',
+    opacity: 0.6,
+  },
+  addToCartText: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#2563EB',
+  },
+  buyNowButton: {
+    flex: 2,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -971,12 +1633,127 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     gap: 8,
   },
-  addToCartButtonDisabled: {
+  buyNowButtonDisabled: {
     backgroundColor: '#9CA3AF',
   },
-  addToCartText: {
-    fontSize: 18,
+  buyNowText: {
+    fontSize: 16,
     fontWeight: '600',
     color: '#FFFFFF',
+  },
+  notifyMeButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#F59E0B',
+    paddingVertical: 16,
+    borderRadius: 12,
+    gap: 8,
+  },
+  notifyMeText: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#FFFFFF',
+  },
+  subscriptionPricingCard: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    padding: 16,
+    marginTop: 16,
+    marginBottom: 20,
+  },
+  subscriptionPricingTitle: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#111827',
+    marginBottom: 12,
+  },
+  pricingBreakdown: {
+    gap: 8,
+  },
+  pricingRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  pricingLabel: {
+    fontSize: 14,
+    color: '#6B7280',
+  },
+  originalPrice: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#9CA3AF',
+    textDecorationLine: 'line-through',
+  },
+  discountText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#059669',
+  },
+  finalPriceRow: {
+    borderTopWidth: 1,
+    borderTopColor: '#E5E7EB',
+    paddingTop: 12,
+    marginTop: 8,
+  },
+  finalPriceLabel: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#111827',
+  },
+  finalPriceValue: {
+    fontSize: 20,
+    fontWeight: '700',
+    color: '#059669',
+  },
+  perDeliveryPrice: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#059669',
+  },
+  savingsHighlight: {
+    backgroundColor: '#D1FAE5',
+    padding: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+    marginTop: 12,
+  },
+  savingsHighlightText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#059669',
+  },
+  savingsRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 8,
+  },
+  savingsLabel: {
+    fontSize: 14,
+    color: '#374151',
+    fontWeight: '500',
+  },
+  savingsValue: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#059669',
+  },
+  perDeliveryRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 8,
+  },
+  perDeliveryLabel: {
+    fontSize: 14,
+    color: '#374151',
+    fontWeight: '500',
+  },
+  perDeliveryValue: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#059669',
   },
 });
